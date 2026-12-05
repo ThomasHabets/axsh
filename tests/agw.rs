@@ -29,7 +29,7 @@ async fn exercise_shells() -> Result<()> {
     )?;
     std::fs::write(
         dir.path().join("known"),
-        format_known_host("SERVICE", &server_key.public_key_bytes()?),
+        format_known_host("Service", &server_key.public_key_bytes()?),
     )?;
 
     let mut daemon = Command::new(env!("CARGO_BIN_EXE_axshd"))

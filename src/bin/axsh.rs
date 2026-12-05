@@ -86,7 +86,7 @@ fn parse_known_hosts(
                 format!("{path:?}:{}: {e}", lineno + 1),
             )
         })?;
-        if hosts.insert(host.clone(), key).is_some() {
+        if hosts.insert(host.to_ascii_lowercase(), key).is_some() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(
@@ -117,7 +117,7 @@ fn append_known_host(path: &std::path::Path, host: &str, public_key: &[u8]) -> s
     })?;
     file.lock()?;
     let contents = std::io::read_to_string(&mut file)?;
-    if let Some(existing) = parse_known_hosts(path, &contents)?.get(host) {
+    if let Some(existing) = parse_known_hosts(path, &contents)?.get(&host.to_ascii_lowercase()) {
         if existing == public_key {
             return Ok(());
         }
@@ -219,7 +219,7 @@ async fn main() -> std::io::Result<()> {
             .map_err(std::io::Error::other)?;
         let known_hosts = load_known_hosts(&args.known_hosts_path)?;
         let known_hosts_path = args.known_hosts_path.clone();
-        let expected_server_key = known_hosts.get(&args.addr).cloned();
+        let expected_server_key = known_hosts.get(&args.addr.to_ascii_lowercase()).cloned();
         let is_known_host = expected_server_key.is_some();
         ClientStream::new_with_server_pubkey_lookup_timeout(
             stream,
@@ -322,7 +322,7 @@ mod tests {
             format!(
                 "{}\n{}\n",
                 format_known_host("host1:12345", b"foo"),
-                format_known_host("host1:12345", b"bar"),
+                format_known_host("HOST1:12345", b"bar"),
             ),
         )
         .expect("failed to write known_hosts");
@@ -346,8 +346,8 @@ mod tests {
         append_known_host(&path, "host1:12345", b"foo").expect("failed to append known host");
         append_known_host(&path, "host2:12345", b"bar").expect("failed to append known host");
 
-        append_known_host(&path, "host1:12345", b"foo").expect("failed to confirm existing key");
-        assert!(append_known_host(&path, "host1:12345", b"bar").is_err());
+        append_known_host(&path, "Host1:12345", b"foo").expect("failed to confirm existing key");
+        assert!(append_known_host(&path, "HOST1:12345", b"bar").is_err());
         let contents = std::fs::read_to_string(&path).expect("failed to read known_hosts");
         assert_eq!(
             contents,
