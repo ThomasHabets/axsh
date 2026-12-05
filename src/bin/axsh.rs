@@ -198,18 +198,6 @@ async fn main() -> std::io::Result<()> {
         Box::new(tokio::net::TcpStream::connect(&args.addr).await?)
     };
     debug!("Connected");
-    if false {
-        let mut stream = stream;
-        loop {
-            let mut buf = [0u8; 1024];
-            let n = stream.read(&mut buf).await?;
-            let buf = &buf[..n];
-            if buf.is_empty() {
-                return Ok(());
-            }
-            println!("{:?}", String::from_utf8_lossy(buf));
-        }
-    }
 
     info!("Handshaking…");
     let mut client = {
@@ -245,6 +233,7 @@ async fn main() -> std::io::Result<()> {
     info!("Handshake successful");
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut stdin_open = true;
+    let mut stdout = tokio::io::stdout();
 
     loop {
         let mut buf = [0u8; 1024];
@@ -254,7 +243,8 @@ async fn main() -> std::io::Result<()> {
                 if n == 0 {
                     break;
                 }
-                print!("{}", String::from_utf8_lossy(&buf[..n]));
+                stdout.write_all(&buf[..n]).await?;
+                stdout.flush().await?;
             }
             line_result = stdin.next_line(), if stdin_open => {
                 if let Some(line) = line_result? {
