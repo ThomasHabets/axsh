@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "agw"
-version = "0.4.3"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1da3b90e9ee7b55502ba0ff7e98c43f4486c426a3a40463b5dc21e660f138c42"
+checksum = "58594be26280843169b5ac39cf4636e6d4d0a97aa1e05b12b01a3eea85d7c0d8"
 dependencies = [
  "cc",
  "crossbeam-channel",
