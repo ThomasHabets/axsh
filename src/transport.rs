@@ -6,6 +6,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::{Packet, PacketSign, PacketVerify, hdlc};
 
+// Reserve both flags, worst-case escaping, FCS, packet type and signature.
+const MAX_PAYLOAD: usize = (hdlc::MAX_FRAME_SIZE - 2) / 2 - 2 - 1 - crate::ED25519_SIGNATURE_LEN;
+
 /// Wrap an async byte stream with signed payload packet transport.
 pub(crate) struct PayloadStream<T> {
     stream: T,
@@ -81,6 +84,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
             return Poll::Ready(Ok(0));
         }
 
+        let buf = &buf[..buf.len().min(MAX_PAYLOAD)];
         let packet = Packet::Payload(buf.to_vec());
         let wire = packet
             .serialize_packet_signed(&self.packet_sign)

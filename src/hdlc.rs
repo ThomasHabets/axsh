@@ -8,7 +8,7 @@ const ESCAPE: u8 = 0x7d;
 const ESCAPE_XOR: u8 = 0x20;
 const INITIAL_FCS: u16 = 0xffff;
 const FCS_POLY: u16 = 0x8408;
-const MAX_FRAME_SIZE: usize = 64 * 1024;
+pub(crate) const MAX_FRAME_SIZE: usize = 64 * 1024;
 
 pub(crate) struct AsyncFrameReader {
     frame: Vec<u8>,
