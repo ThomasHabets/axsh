@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 1.2.3 (defaults to next version)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Require successful commit checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      - name: Require main
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - name: Wait for commit checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" \
+            --workflow rust.yml --branch main --event push \
+            --commit "$GITHUB_SHA" --limit 1 \
+            --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -z "$run_id" ]; then
+            echo "::error::No Rust workflow found for commit $GITHUB_SHA"
+            exit 1
+          fi
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30
+          conclusion="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
+            --json conclusion --jq '.conclusion')"
+          if [ "$conclusion" != success ]; then
+            echo "::error::Rust workflow for commit $GITHUB_SHA concluded: $conclusion"
+            exit 1
+          fi
+
+  release:
+    needs: checks
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6.1.0
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cargo install
+        run: cargo install --locked tickbox cargo-semver-checks
+
+      - name: Run release
+        id: release
+        env:
+          MANUAL_VERSION: ${{ inputs.version }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          CLEANUP=true tickbox --dir tickbox/bump_version --disable-tui \
+            --max-concurrency=1
+          tag="$(git describe --tags --exact-match --match 'v[0-9]*' HEAD)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  github-release:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create GitHub Release
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes
