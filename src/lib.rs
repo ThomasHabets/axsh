@@ -10,8 +10,10 @@ use anyhow::{Context, Result, bail};
 use aws_lc_rs::{
     digest,
     encoding::AsDer,
-    signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
-    unstable::signature::{ML_DSA_44, ML_DSA_44_SIGNING, PqdsaKeyPair},
+    signature::{
+        ED25519, Ed25519KeyPair, KeyPair, ML_DSA_44, ML_DSA_44_SIGNING, PqdsaKeyPair,
+        UnparsedPublicKey,
+    },
 };
 use clap::ValueEnum;
 use log::warn;
@@ -247,7 +249,7 @@ impl ConnSign {
     pub fn new() -> Result<Self> {
         let alg = &ML_DSA_44_SIGNING;
         let ml_dsa_key_pair = PqdsaKeyPair::generate(alg)?;
-        let ml_dsa_pkcs8 = ml_dsa_key_pair.to_pkcs8()?.as_ref().to_vec();
+        let ml_dsa_pkcs8 = ml_dsa_key_pair.to_pkcs8v1()?.as_ref().to_vec();
         let ed25519_key_pair = Ed25519KeyPair::generate()?;
         let ed25519_pkcs8 = ed25519_key_pair.to_pkcs8v1()?.as_ref().to_vec();
         Ok(ConnSign {
@@ -572,7 +574,7 @@ fn decode_conn_private_key_bundle(data: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::{ConnSign, format_sha256_fingerprint};
-    use aws_lc_rs::unstable::signature::ML_DSA_44_SIGNING;
+    use aws_lc_rs::signature::ML_DSA_44_SIGNING;
 
     fn unique_test_path(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
