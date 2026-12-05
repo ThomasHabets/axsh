@@ -55,8 +55,8 @@ struct Args {
 
 /// Load known-hosts entries from file.
 fn load_known_hosts(path: &std::path::Path) -> std::io::Result<HashMap<String, Vec<u8>>> {
-    let contents = match std::fs::read_to_string(path) {
-        Ok(contents) => contents,
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
         Err(err) => {
             return Err(std::io::Error::new(
@@ -65,6 +65,15 @@ fn load_known_hosts(path: &std::path::Path) -> std::io::Result<HashMap<String, V
             ));
         }
     };
+    file.lock_shared()?;
+    let contents = std::io::read_to_string(&mut file)?;
+    parse_known_hosts(path, &contents)
+}
+
+fn parse_known_hosts(
+    path: &std::path::Path,
+    contents: &str,
+) -> std::io::Result<HashMap<String, Vec<u8>>> {
     let mut hosts = HashMap::new();
     for (lineno, line) in contents.lines().enumerate() {
         let line = line.trim();
@@ -92,19 +101,8 @@ fn load_known_hosts(path: &std::path::Path) -> std::io::Result<HashMap<String, V
 
 /// Append one known-hosts entry to `path`.
 fn append_known_host(path: &std::path::Path, host: &str, public_key: &[u8]) -> std::io::Result<()> {
-    let needs_newline = match std::fs::read(path) {
-        Ok(contents) => !contents.is_empty() && contents.last().copied() != Some(b'\n'),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
-        Err(err) => {
-            return Err(std::io::Error::new(
-                err.kind(),
-                format!("failed to read known_hosts file {path:?}: {err}"),
-            ));
-        }
-    };
-
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).read(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -117,11 +115,24 @@ fn append_known_host(path: &std::path::Path, host: &str, public_key: &[u8]) -> s
             format!("failed to open known_hosts file {path:?}: {err}"),
         )
     })?;
-    if needs_newline {
+    file.lock()?;
+    let contents = std::io::read_to_string(&mut file)?;
+    if let Some(existing) = parse_known_hosts(path, &contents)?.get(host) {
+        if existing == public_key {
+            return Ok(());
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("conflicting known-host key for {host}"),
+        ));
+    }
+    if !contents.is_empty() && !contents.ends_with('\n') {
         std::io::Write::write_all(&mut file, b"\n")?;
     }
-    std::io::Write::write_all(&mut file, format_known_host(host, public_key).as_bytes())?;
-    std::io::Write::write_all(&mut file, b"\n")?;
+    std::io::Write::write_fmt(
+        &mut file,
+        format_args!("{}\n", format_known_host(host, public_key)),
+    )?;
     Ok(())
 }
 
@@ -335,6 +346,8 @@ mod tests {
         append_known_host(&path, "host1:12345", b"foo").expect("failed to append known host");
         append_known_host(&path, "host2:12345", b"bar").expect("failed to append known host");
 
+        append_known_host(&path, "host1:12345", b"foo").expect("failed to confirm existing key");
+        assert!(append_known_host(&path, "host1:12345", b"bar").is_err());
         let contents = std::fs::read_to_string(&path).expect("failed to read known_hosts");
         assert_eq!(
             contents,
