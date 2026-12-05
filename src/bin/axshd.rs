@@ -205,6 +205,7 @@ async fn main() -> anyhow::Result<()> {
             .listen(agw::Port(1), my_addr)
             .await
             .map_err(std::io::Error::other)?;
+        info!("Listening on AGW port 1 as {my_addr}");
         let mut sessions = FuturesUnordered::new();
         loop {
             tokio::select! {

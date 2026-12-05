@@ -10,7 +10,7 @@ description = "Amateur radio compliant secure shell"
 keywords = ["radio"]
 
 [dependencies]
-agw = "0.12.1"
+agw = "0.12.2"
 #agw = { path = "../agw" }
 anyhow = "1.0.102"
 aws-lc-rs = "1.19.0"
@@ -23,3 +23,6 @@ tokio = { version = "1.52.1", features = ["io-std", "io-util", "macros", "net", 
 [lib]
 name = "axsh"
 path = "src/lib.rs"
+
+[dev-dependencies]
+tempfile = "3"

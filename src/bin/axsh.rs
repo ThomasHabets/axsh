@@ -201,7 +201,7 @@ async fn main() -> std::io::Result<()> {
         let src = &agw::Call::from_str(&src).map_err(std::io::Error::other)?;
         let dst = &agw::Call::from_str(&args.addr).map_err(std::io::Error::other)?;
         Box::new(
-            agw.connect(agw::Port(0), agw::Pid(0xF0), src, dst, &[])
+            agw.connect(agw::Port(1), agw::Pid(0xF0), src, dst, &[])
                 .await
                 .map_err(std::io::Error::other)?,
         )
