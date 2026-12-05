@@ -95,6 +95,7 @@ async fn run_command_line<W: tokio::io::AsyncWrite + Unpin>(
     let mut child = Command::new("/bin/sh")
         .arg("-lc")
         .arg(command)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
