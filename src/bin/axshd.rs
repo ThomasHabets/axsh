@@ -8,6 +8,7 @@ use std::sync::Arc;
 use agw::r#async::AGW;
 use anyhow::anyhow;
 use clap::Parser;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use log::info;
 use tokio::io::AsyncBufReadExt;
 use tokio::{
@@ -201,35 +202,25 @@ async fn main() -> anyhow::Result<()> {
         let agw = AGW::new(&agw_addr).await.map_err(std::io::Error::other)?;
         let my_addr = &agw::Call::from_str(&my_addr).map_err(std::io::Error::other)?;
         let mut listener = agw
-            .listen(agw::Port(0), my_addr)
+            .listen(agw::Port(1), my_addr)
             .await
             .map_err(std::io::Error::other)?;
+        let mut sessions = FuturesUnordered::new();
         loop {
-            let mut stream = listener.accept().await.map_err(std::io::Error::other)?;
-            let addr = stream.dst().clone();
-            info!("Got connection from {addr}");
-            if false {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                stream.write_all(b"Hello from server\n").await?;
-                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-                stream.shutdown().await?;
-                loop {
-                    let mut buf = [0u8; 1024];
-                    let n = stream.read(&mut buf).await?;
-                    let buf = &buf[..n];
-                    if buf.is_empty() {
-                        return Ok(());
-                    }
-                    println!("{:?}", String::from_utf8_lossy(buf));
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let stream = accepted.map_err(std::io::Error::other)?;
+                    let addr = stream.dst().clone();
+                    info!("Got connection from {addr}");
+                    let conn_sign = Arc::clone(&conn_sign);
+                    let authorized_keys = Arc::clone(&authorized_keys);
+                    sessions.push(async move {
+                        if let Err(e) = handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await {
+                            log::error!("connection {addr} error: {e}");
+                        }
+                    });
                 }
-            }
-            let conn_sign = Arc::clone(&conn_sign);
-            let authorized_keys = Arc::clone(&authorized_keys);
-
-            if let Err(e) =
-                handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await
-            {
-                log::error!("connection {addr} error: {e}");
+                _ = sessions.next(), if !sessions.is_empty() => {}
             }
         }
     }

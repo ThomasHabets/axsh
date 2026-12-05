@@ -129,6 +129,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "clap",
+ "futures-util",
  "log",
  "stderrlog",
  "tokio",
