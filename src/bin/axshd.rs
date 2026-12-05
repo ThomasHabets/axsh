@@ -231,24 +231,24 @@ async fn main() -> anyhow::Result<()> {
                 log::error!("connection {addr} error: {e}");
             }
         }
-    } else {
-        let Some(my_addr) = args.listen else {
-            return Err(anyhow!("Must provide a -l listen address"));
-        };
-        let listener = TcpListener::bind(my_addr).await?;
-        loop {
-            let (stream, addr) = listener.accept().await?;
-            let conn_sign = Arc::clone(&conn_sign);
-            let authorized_keys = Arc::clone(&authorized_keys);
+    }
 
-            tokio::spawn(async move {
-                if let Err(e) =
-                    handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await
-                {
-                    log::error!("connection {addr} error: {e}");
-                }
-            });
-        }
+    let Some(my_addr) = args.listen else {
+        return Err(anyhow!("Must provide a -l listen address"));
+    };
+    let listener = TcpListener::bind(my_addr).await?;
+    loop {
+        let (stream, addr) = listener.accept().await?;
+        let conn_sign = Arc::clone(&conn_sign);
+        let authorized_keys = Arc::clone(&authorized_keys);
+
+        tokio::spawn(async move {
+            if let Err(e) =
+                handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await
+            {
+                log::error!("connection {addr} error: {e}");
+            }
+        });
     }
 }
 
