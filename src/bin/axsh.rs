@@ -32,6 +32,10 @@ struct Args {
     #[arg(long)]
     agw_addr: Option<String>,
 
+    /// Radio port on the AGW server (1–255).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..), requires = "agw_addr")]
+    agw_port: u8,
+
     /// Private client key.
     #[arg(short = 'k', long = "key", default_value = "axsh-conn-sign.pk8")]
     key_path: std::path::PathBuf,
@@ -201,7 +205,7 @@ async fn main() -> std::io::Result<()> {
         let src = &agw::Call::from_str(&src).map_err(std::io::Error::other)?;
         let dst = &agw::Call::from_str(&args.addr).map_err(std::io::Error::other)?;
         Box::new(
-            agw.connect(agw::Port(1), agw::Pid(0xF0), src, dst, &[])
+            agw.connect(agw::Port(args.agw_port), agw::Pid(0xF0), src, dst, &[])
                 .await
                 .map_err(std::io::Error::other)?,
         )

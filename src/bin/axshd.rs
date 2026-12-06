@@ -30,6 +30,10 @@ struct Args {
     #[arg(long)]
     agw_addr: Option<String>,
 
+    /// Radio port on the AGW server (1–255).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..), requires = "agw_addr")]
+    agw_port: u8,
+
     /// Address to listen to. E.g. `M0QQQ-9` or `[::]:12345`.
     #[arg(short, long)]
     listen: Option<String>,
@@ -202,10 +206,10 @@ async fn main() -> anyhow::Result<()> {
         let agw = AGW::new(&agw_addr).await.map_err(std::io::Error::other)?;
         let my_addr = &agw::Call::from_str(&my_addr).map_err(std::io::Error::other)?;
         let mut listener = agw
-            .listen(agw::Port(1), my_addr)
+            .listen(agw::Port(args.agw_port), my_addr)
             .await
             .map_err(std::io::Error::other)?;
-        info!("Listening on AGW port 1 as {my_addr}");
+        info!("Listening on AGW port {} as {my_addr}", args.agw_port);
         let mut sessions = FuturesUnordered::new();
         loop {
             tokio::select! {

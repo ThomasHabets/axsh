@@ -53,6 +53,9 @@ SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 
 ### Run server
 
+Both `axshd` and `axsh` accept `--agw-port` to select the radio port on
+their local AGW server. It defaults to 1.
+
 ```shell
 $ axshd \
     -k server.key \

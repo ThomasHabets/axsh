@@ -38,6 +38,8 @@ async fn exercise_shells() -> Result<()> {
         .args([
             "--agw-addr",
             &addr,
+            "--agw-port",
+            "2",
             "--listen",
             "SERVICE",
             "-k",
@@ -54,7 +56,7 @@ async fn exercise_shells() -> Result<()> {
             .next_line()
             .await?
             .context("daemon exited before registering")?;
-        if line.contains("Listening on AGW port 1 as SERVICE") {
+        if line.contains("Listening on AGW port 2 as SERVICE") {
             break;
         }
     }
@@ -66,6 +68,8 @@ async fn exercise_shells() -> Result<()> {
             .args([
                 "--agw-addr",
                 &addr,
+                "--agw-port",
+                "2",
                 "-s",
                 call,
                 "-k",
