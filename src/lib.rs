@@ -16,6 +16,7 @@ use log::warn;
 
 mod base64;
 mod client;
+mod fido2;
 mod identity;
 pub use identity::{ConnSign, ConnVerify, Role};
 pub mod hdlc;

@@ -1,12 +1,11 @@
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use aws_lc_rs::signature::{
     KeyPair, ML_DSA_44, ML_DSA_44_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
 };
-use tokio::process::Command;
 
-use crate::{encode_base64, sha256_bytes};
+use crate::{fido2, sha256_bytes};
 
 const MAGIC: &[u8] = b"AXSHCK03";
 pub(crate) const PUBLIC_LEN: usize = 1312;
@@ -26,7 +25,7 @@ impl Role {
             Self::Server => 2,
         }
     }
-    fn rp(self) -> &'static str {
+    pub(crate) fn rp(self) -> &'static str {
         match self {
             Self::Client => "client.axsh.invalid",
             Self::Server => "server.axsh.invalid",
@@ -70,29 +69,18 @@ impl ConnSign {
     }
 
     pub async fn enroll(role: Role, device: Option<String>) -> Result<Self> {
-        let result = tokio::time::timeout(
+        let selected_device = device.clone();
+        let enrolled = tokio::time::timeout(
             Duration::from_secs(120),
-            token_command("enroll", role, device.as_deref(), &[], &[]),
+            fido2::run(selected_device, move |token| token.enroll(role)),
         )
         .await??;
-        let (&policy, result) = result.split_first().context("missing enrollment policy")?;
-        ensure!(
-            policy == 0 || (policy == 1 && role == Role::Client),
-            "invalid enrollment policy"
-        );
-        let (public, credential) = result
-            .split_at_checked(PUBLIC_LEN)
-            .context("missing enrolled public key")?;
-        ensure!(
-            !credential.is_empty() && credential.len() <= 1024,
-            "invalid credential ID length"
-        );
         let identity = Self {
             backend: Backend::Token {
                 role,
-                require_uv: policy == 1,
-                public: public.to_vec(),
-                credential: credential.to_vec(),
+                require_uv: enrolled.require_uv,
+                public: enrolled.public_key,
+                credential: enrolled.credential,
             },
             device,
         };
@@ -224,13 +212,11 @@ impl ConnSign {
                 ..
             } => {
                 ensure!(role == *expected, "credential enrolled for wrong role");
-                let proof = token_command(
-                    if *require_uv { "sign-uv" } else { "sign" },
-                    role,
-                    self.device.as_deref(),
-                    credential,
-                    &challenge,
-                )
+                let credential = credential.clone();
+                let require_uv = *require_uv;
+                let proof = fido2::run(self.device.clone(), move |token| {
+                    token.assertion(role, require_uv, &credential, challenge)
+                })
                 .await?;
                 ensure!(
                     self.verifier()?.verify(role, message, &proof),
@@ -275,40 +261,6 @@ impl ConnVerify {
         }
         verifier.verify(&[auth, &challenge].concat(), sig).is_ok()
     }
-}
-
-async fn token_command(
-    action: &str,
-    role: Role,
-    device: Option<&str>,
-    id: &[u8],
-    challenge: &[u8],
-) -> Result<Vec<u8>> {
-    let output = Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            include_str!("ctap.py"),
-            action,
-            role.rp(),
-            device.unwrap_or(""),
-            &encode_base64(id),
-            &encode_base64(challenge),
-        ])
-        .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .context("starting python3 CTAP2 helper")?
-        .wait_with_output()
-        .await?;
-    ensure!(
-        output.status.success(),
-        "FIDO2 {action} failed ({})",
-        output.status
-    );
-    Ok(output.stdout)
 }
 
 #[cfg(test)]

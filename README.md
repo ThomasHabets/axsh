@@ -12,7 +12,6 @@ uses fresh Ed25519 keys to sign payloads.
 ## FIDO2 TODO
 
 * Why are fido2 and software keys different types? They're the samething, right?
-* Sneaky AI shells out to Python. Stop that.
 
 ## Compliance
 
@@ -58,10 +57,9 @@ SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 
 ### FIDO2 hardware identities (Linux)
 
-Hardware keys use standard CTAP2 over hidraw. Install Python 3 with the
-`fido2` package available to `python3 -I` (for example in a virtual
-environment on PATH), and give the operating account access to the FIDO HID
-interface. Software identities need only the axsh binaries.
+Hardware keys use standard CTAP2 over hidraw. Give the operating account
+access to the FIDO HID interface. PIN entry needs a controlling terminal
+and the system's `stty` command.
 
 Use either command in place of the corresponding software key generation:
 
