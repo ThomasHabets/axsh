@@ -5,9 +5,9 @@ connections.
 
 <https://github.com/ThomasHabets/axsh>
 
-Servers and clients have a long term dual sign ML-DSA/ed25519 key, which is
-post-quantum safe (with current state of the art fallback). Then for the actual
-connection both sides generate a temporary ed25519 key.
+Servers and clients authenticate each handshake with ML-DSA-44. The identity
+can live in a software key file or on a FIDO2 authenticator. Each session
+uses fresh Ed25519 keys to sign payloads.
 
 ## Compliance
 
@@ -51,6 +51,44 @@ $ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
 
+### FIDO2 hardware identities (Linux)
+
+Hardware keys use standard CTAP2 over hidraw. Install Python 3 with the
+`fido2` package available to `python3 -I` (for example in a virtual
+environment on PATH), and give the operating account access to the FIDO HID
+interface. Software identities need only the axsh binaries.
+
+Use either command in place of the corresponding software key generation:
+
+```sh
+axsh-keygen --fido2 --role client client.key
+axsh-keygen --fido2 --role server server.key
+```
+
+With multiple authenticators, pass `--device /dev/hidrawN` at enrollment and
+to the client or daemon using the credential. Use `axsh-pubkey` and `-k` as
+above. The file holds a public key and credential handle; keep it with the
+matching token. For a client, enter the authenticator's existing PIN to
+require PIN verification and touch at login. Press Enter to enroll a
+touch-only client. For touch-only clients and unattended servers, axsh first
+tries provisioning without a PIN. If the key requires one, axsh prompts for
+a provisioning PIN and retries once. This retry does not change login policy.
+The enrollment check exercises the selected policy immediately. To upgrade an
+existing touch-only identity, enroll a new credential and replace its
+authorized key entry.
+A server token must support signing with user presence disabled.
+
+**Migration:** upgrade both peers, create new identities under new filenames,
+replace authorized key entries, and verify the new host fingerprints before
+updating known hosts. Protocol v1 rejects previous hybrid identities.
+
+To exercise one physical token with both role credentials, run:
+
+```sh
+AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
+  AXSH_TEST_DEVICE=/dev/hidrawN cargo test physical_fido2_when_configured -- --nocapture
+```
+
 ### Run server
 
 Both `axshd` and `axsh` accept `--agw-port` to select the radio port on
@@ -76,9 +114,9 @@ $ axsh \
     M0QQQ-1
 […]
 The authenticity of host 'M0QQQ-1' can't be established.
-mldsa-ed25519 key fingerprint is SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
+axsh-mldsa44-v1 key fingerprint is SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 Are you sure you want to continue connecting (yes/no)? yes
-Warning: Permanently added 'M0QQQ-1' (mldsa-ed25519) to the list of known hosts.
+Warning: Permanently added 'M0QQQ-1' (axsh-mldsa44-v1) to the list of known hosts.
 […]
 INFO Handshake successful
 echo hello world
@@ -92,19 +130,10 @@ That last line means `echo` ran successfully.
 
 ### Authentication (who is the other side?)
 
-The dual signature of ML-DSA/ed25519 provides authentication that the other side
-is who you think it is, both with today's ed25519, and protected against quantum
-computers with ML-DSA.
-
-ML-DSA has two drawbacks:
-1. Keys and signatures are really big. Not suitable for signing every packet at
-   speeds like AX.25 standard 1200bps. Handshakes therefore take a few seconds.
-2. Its core cryptographic primitive is less battle tested. Someone could find a
-   flaw. That's what the ed25519 is there to protect against.
-
-Authentication is broken if ML-DSA is broken (e.g. by smarter people) AND
-ed25519 is broken by a quantum computer. If either happens, we can switch it out
-and still be protected by the other algorithm until we've changed it.
+Authentication depends on the long-term ML-DSA-44 key and the peer's
+enrollment. A client enrolled as a hardware identity must present a signed
+FIDO user-presence flag. Use a token configured to enforce physical touch;
+axsh can check the signed flag but cannot inspect the token's button policy.
 
 ### Hijack
 

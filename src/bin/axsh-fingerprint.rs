@@ -31,7 +31,7 @@ fn load_public_key(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
             2 => axsh::parse_authorized_conn_key(line),
             3 => axsh::parse_known_host(line).map(|(_, key)| key),
             _ => Err(anyhow::anyhow!(
-                "expected 'mldsa-ed25519 <base64>' or '<host> mldsa-ed25519 <base64>'"
+                "expected '<key-type> <base64>' or '<host> <key-type> <base64>'"
             )),
         }
         .map_err(|e| {
@@ -82,10 +82,12 @@ mod tests {
     #[test]
     fn load_public_key_parses_authorized_key_line() {
         let path = unique_test_path("authorized");
-        std::fs::write(&path, "mldsa-ed25519 Zm9v\n").expect("failed to write public key file");
+        let expected = axsh::ConnSign::new().unwrap().public_key_bytes().unwrap();
+        std::fs::write(&path, axsh::format_authorized_conn_key(&expected))
+            .expect("failed to write public key file");
 
         let public_key = load_public_key(&path).expect("failed to load public key");
-        assert_eq!(public_key, b"foo");
+        assert_eq!(public_key, expected);
 
         std::fs::remove_file(path).expect("failed to remove public key file");
     }
@@ -93,11 +95,12 @@ mod tests {
     #[test]
     fn load_public_key_parses_known_host_line() {
         let path = unique_test_path("known-host");
-        std::fs::write(&path, "example:12345 mldsa-ed25519 YmFy\n")
+        let expected = axsh::ConnSign::new().unwrap().public_key_bytes().unwrap();
+        std::fs::write(&path, axsh::format_known_host("example:12345", &expected))
             .expect("failed to write public key file");
 
         let public_key = load_public_key(&path).expect("failed to load public key");
-        assert_eq!(public_key, b"bar");
+        assert_eq!(public_key, expected);
 
         std::fs::remove_file(path).expect("failed to remove public key file");
     }
@@ -105,7 +108,10 @@ mod tests {
     #[test]
     fn load_public_key_rejects_multiple_entries() {
         let path = unique_test_path("multiple");
-        std::fs::write(&path, "mldsa-ed25519 Zm9v\nmldsa-ed25519 YmFy\n")
+        let line = axsh::format_authorized_conn_key(
+            &axsh::ConnSign::new().unwrap().public_key_bytes().unwrap(),
+        );
+        std::fs::write(&path, format!("{line}\n{line}\n"))
             .expect("failed to write public key file");
 
         let err = load_public_key(&path).expect_err("loaded multiple public key entries");

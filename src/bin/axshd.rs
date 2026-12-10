@@ -54,9 +54,9 @@ struct Args {
     #[arg(long = "handshake-timeout", default_value = axsh::DEFAULT_HANDSHAKE_TIMEOUT_STR, value_parser = axsh::parse_duration)]
     handshake_timeout_secs: std::time::Duration,
 
-    /// Post Quantum insecure.
+    /// FIDO2 hidraw device path for a hardware identity.
     #[arg(long)]
-    quantum_insecure: bool,
+    device: Option<String>,
 }
 
 /// Load authorized keys from file. One typed pubkey per line.
@@ -192,9 +192,9 @@ async fn main() -> anyhow::Result<()> {
     init_logging(args.log_level).map_err(std::io::Error::other)?;
     let handshake_timeout = args.handshake_timeout_secs;
     let conn_sign = Arc::new(
-        ConnSign::builder()
-            .quantum_insecure(args.quantum_insecure)
-            .from_file(&args.key_path)
+        ConnSign::from_file(&args.key_path)
+            .map_err(std::io::Error::other)?
+            .for_role(axsh::Role::Server, args.device)
             .map_err(std::io::Error::other)?,
     );
     let authorized_keys = Arc::new(load_authorized_keys(&args.authorized_keys_path)?);
@@ -266,16 +266,21 @@ mod tests {
     #[test]
     fn load_authorized_keys_parses_base64_lines() {
         let path = unique_test_path("authorized");
+        let first = ConnSign::new().unwrap().public_key_bytes().unwrap();
+        let second = ConnSign::new().unwrap().public_key_bytes().unwrap();
         std::fs::write(
             &path,
-            "# comment\nmldsa-ed25519 Zg==\n\nmldsa-ed25519 Zm9v\n",
+            format!(
+                "# comment\n{}\n\n{}\n",
+                axsh::format_authorized_conn_key(&first),
+                axsh::format_authorized_conn_key(&second)
+            ),
         )
-        .expect("failed to write allowlist");
-
-        let keys = load_authorized_keys(&path).expect("failed to load allowlist");
+        .unwrap();
+        let keys = load_authorized_keys(&path).unwrap();
         let expected = HashMap::from([
-            (sha256_bytes(b"f"), b"f".to_vec()),
-            (sha256_bytes(b"foo"), b"foo".to_vec()),
+            (sha256_bytes(&first), first),
+            (sha256_bytes(&second), second),
         ]);
         assert_eq!(keys, expected);
 
@@ -285,7 +290,7 @@ mod tests {
     #[test]
     fn load_authorized_keys_rejects_invalid_base64() {
         let path = unique_test_path("invalid-authorized");
-        std::fs::write(&path, "mldsa-ed25519 not-base64!\n").expect("failed to write allowlist");
+        std::fs::write(&path, "axsh-mldsa44-v1 not-base64!\n").expect("failed to write allowlist");
 
         let err = load_authorized_keys(&path).expect_err("loaded invalid allowlist");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
@@ -307,8 +312,9 @@ mod tests {
     #[test]
     fn load_authorized_keys_rejects_duplicate_digest() {
         let path = unique_test_path("duplicate-authorized");
-        std::fs::write(&path, "mldsa-ed25519 Zg==\nmldsa-ed25519 Zg==\n")
-            .expect("failed to write allowlist");
+        let line =
+            axsh::format_authorized_conn_key(&ConnSign::new().unwrap().public_key_bytes().unwrap());
+        std::fs::write(&path, format!("{line}\n{line}\n")).expect("failed to write allowlist");
 
         let err = load_authorized_keys(&path).expect_err("loaded duplicate allowlist");
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);

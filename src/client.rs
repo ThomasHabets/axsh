@@ -104,14 +104,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
         // Read ServerHello.
         let frame = hdlc::read_frame_async(&mut stream).await?;
         let server_hello_wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
-        let packet = Packet::deserialize(
-            &server_hello_wire,
-            None,
-            None,
-            None,
-            conn_sign.quantum_insecure,
-        )
-        .map_err(std::io::Error::other)?;
+        let packet = Packet::deserialize(&server_hello_wire, None, None, None)
+            .map_err(std::io::Error::other)?;
         let Packet::ServerHello(server_hello) = packet else {
             return Err(std::io::Error::other(format!(
                 "expected ServerHello, got {packet:?}"
@@ -126,44 +120,43 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
         );
 
         // Get server connection public key from cache or by requesting it.
-        let server_conn_sign_public_key = if let Some(public_key) =
-            lookup_server_pubkey(&server_hello)?
-        {
-            debug!(
-                "axsh: Server key matching {} found in cache",
-                format_sha256_digest(&server_hello.conn_sign_public_key_sha256()),
-            );
-            public_key
-        } else {
-            debug!(
-                "axsh: Requesting key matching {}",
-                format_sha256_digest(&server_hello.conn_sign_public_key_sha256()),
-            );
+        let server_conn_sign_public_key =
+            if let Some(public_key) = lookup_server_pubkey(&server_hello)? {
+                debug!(
+                    "axsh: Server key matching {} found in cache",
+                    format_sha256_digest(&server_hello.conn_sign_public_key_sha256()),
+                );
+                public_key
+            } else {
+                debug!(
+                    "axsh: Requesting key matching {}",
+                    format_sha256_digest(&server_hello.conn_sign_public_key_sha256()),
+                );
 
-            // Request public key.
-            let request = Packet::RequestServerPubkey
-                .serialize_unsigned()
-                .map_err(std::io::Error::other)?;
-            debug!(
-                "axsh: Sending RequestServerPubkey ({} bytes)",
-                request.len()
-            );
-            stream.write_all(&hdlc::encode(&request)).await?;
-            stream.flush().await?;
+                // Request public key.
+                let request = Packet::RequestServerPubkey
+                    .serialize_unsigned()
+                    .map_err(std::io::Error::other)?;
+                debug!(
+                    "axsh: Sending RequestServerPubkey ({} bytes)",
+                    request.len()
+                );
+                stream.write_all(&hdlc::encode(&request)).await?;
+                stream.flush().await?;
 
-            // Retrieve public key.
-            let frame = hdlc::read_frame_async(&mut stream).await?;
-            let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
-            let packet = Packet::deserialize(&wire, None, None, None, conn_sign.quantum_insecure)
-                .map_err(std::io::Error::other)?;
-            let Packet::ServerPubkey(server_pubkey) = packet else {
-                return Err(std::io::Error::other(format!(
-                    "expected ServerPubkey, got {packet:?}"
-                )));
+                // Retrieve public key.
+                let frame = hdlc::read_frame_async(&mut stream).await?;
+                let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
+                let packet =
+                    Packet::deserialize(&wire, None, None, None).map_err(std::io::Error::other)?;
+                let Packet::ServerPubkey(server_pubkey) = packet else {
+                    return Err(std::io::Error::other(format!(
+                        "expected ServerPubkey, got {packet:?}"
+                    )));
+                };
+                debug!("axsh: Receiver ServerPubkey ({} bytes)", wire.len());
+                server_pubkey.0.clone()
             };
-            debug!("axsh: Receiver ServerPubkey ({} bytes)", wire.len());
-            server_pubkey.0.clone()
-        };
 
         // Confirm that we actually got the public key mentioned in `ServerHello`.
         {
@@ -176,14 +169,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
             }
         }
 
-        // Ask application if this is a acceptable public key.
-        accept_server_pubkey(&server_hello, &server_conn_sign_public_key)?;
-
-        let server_conn_verify = {
-            let mut c = ConnVerify::new(server_conn_sign_public_key);
-            c.quantum_insecure = conn_sign.quantum_insecure;
-            c
-        };
+        let server_conn_verify = ConnVerify::new(server_conn_sign_public_key.clone());
         let server_packet_verify = PacketVerify::new(server_hello.packet_sign_public_key());
 
         // Generate packet signing keypair for client.
@@ -199,7 +185,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
             packet_sign.public_key_bytes(),
         ));
         let client_hello_wire = packet
-            .serialize_conn_signed(&conn_sign, server_hello.unique())
+            .serialize_conn_signed(&conn_sign, &server_hello_wire)
+            .await
             .map_err(std::io::Error::other)?;
         debug!(
             "axsh: Sending ClientHello ({} bytes)",
@@ -212,8 +199,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
         // Read ServerComplete.
         let frame = hdlc::read_frame_async(&mut stream).await?;
         let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
-        let packet = Packet::deserialize(&wire, None, None, None, conn_sign.quantum_insecure)
-            .map_err(std::io::Error::other)?;
+        let packet = Packet::deserialize(&wire, None, None, None).map_err(std::io::Error::other)?;
         match packet {
             Packet::ServerComplete(complete) => {
                 debug!(
@@ -223,7 +209,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
                 );
                 let mut transcript = server_hello_wire;
                 transcript.extend(&client_hello_wire);
-                if !server_conn_verify.verify_detached(complete.signature(), &transcript) {
+                if !server_conn_verify.verify(
+                    crate::Role::Server,
+                    &transcript,
+                    complete.signature(),
+                ) {
                     return Err(std::io::Error::other(
                         "server complete transcript signature verification failed",
                     ));
@@ -236,6 +226,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
             }
         }
 
+        accept_server_pubkey(&server_hello, &server_conn_sign_public_key)?;
         Ok(Self {
             server_hello,
             transport: PayloadStream::new(stream, packet_sign, server_packet_verify),
@@ -304,8 +295,60 @@ mod tests {
 
     #[tokio::test]
     async fn client_and_server_streams_handshake_and_transport_payloads() -> std::io::Result<()> {
-        let server_conn_sign = ConnSign::new().map_err(std::io::Error::other)?;
-        let client_conn_sign = ConnSign::new().map_err(std::io::Error::other)?;
+        for client_hardware in [false, true] {
+            for server_hardware in [false, true] {
+                let client = if client_hardware {
+                    ConnSign::simulated(crate::Role::Client)
+                } else {
+                    ConnSign::new()
+                };
+                let server = if server_hardware {
+                    ConnSign::simulated(crate::Role::Server)
+                } else {
+                    ConnSign::new()
+                };
+                exchange(
+                    server.map_err(std::io::Error::other)?,
+                    client.map_err(std::io::Error::other)?,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Supply two separately enrolled handles for the same physical token.
+    #[tokio::test]
+    async fn physical_fido2_when_configured() -> anyhow::Result<()> {
+        let (client, server) = (
+            std::env::var_os("AXSH_TEST_CLIENT_IDENTITY"),
+            std::env::var_os("AXSH_TEST_SERVER_IDENTITY"),
+        );
+        if client.is_none() && server.is_none() {
+            return Ok(());
+        }
+        let device = std::env::var("AXSH_TEST_DEVICE").ok();
+        let client = ConnSign::from_file(
+            client.ok_or_else(|| anyhow::anyhow!("missing AXSH_TEST_CLIENT_IDENTITY"))?,
+        )?
+        .for_role(crate::Role::Client, device.clone())?;
+        let server = ConnSign::from_file(
+            server.ok_or_else(|| anyhow::anyhow!("missing AXSH_TEST_SERVER_IDENTITY"))?,
+        )?
+        .for_role(crate::Role::Server, device)?;
+        anyhow::ensure!(
+            matches!(client.public_key_bytes()?[0], 1 | 3) && server.public_key_bytes()?[0] == 2,
+            "expected hardware identities for client and server"
+        );
+        exchange(ConnSign::new()?, client).await?;
+        exchange(server, ConnSign::new()?).await?;
+        Ok(())
+    }
+
+    async fn exchange(
+        server_conn_sign: ConnSign,
+        client_conn_sign: ConnSign,
+    ) -> std::io::Result<()> {
         let authorized_keys = authorized_keys(&client_conn_sign)?;
         let (server_stream, client_stream) = tokio::io::duplex(4096);
         let expected_server_payloads = [b"server payload one".as_slice(), b"server payload two"];
@@ -406,11 +449,7 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let server_result = server.await.expect("server task panicked");
-        assert!(
-            server_result.is_err(),
-            "server unexpectedly completed handshake"
-        );
+        server.await.expect("server task panicked")?;
         Ok(())
     }
 
