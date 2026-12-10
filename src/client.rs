@@ -317,6 +317,25 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn composite_identities_complete_handshake() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("composite.key");
+        let client = ConnSign::new_composite()?;
+        client.write_to_file(&path)?;
+        let loaded = ConnSign::from_file(&path)?;
+        let public = client.public_key_bytes()?;
+        assert_eq!(loaded.public_key_bytes()?, public);
+        assert_eq!(
+            crate::parse_authorized_conn_key(&crate::format_authorized_conn_key(&public))?,
+            public
+        );
+        exchange(ConnSign::new_composite()?, loaded).await?;
+        exchange(ConnSign::new_composite()?, ConnSign::new()?).await?;
+        exchange(ConnSign::new()?, client).await?;
+        Ok(())
+    }
+
     /// Supply two separately enrolled handles for the same physical token.
     #[tokio::test]
     async fn physical_fido2_when_configured() -> anyhow::Result<()> {

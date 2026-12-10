@@ -2,8 +2,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use crate::{
     ConnSign, ConnVerify, ED25519_PUBLIC_KEY_LEN, PacketSign, PacketVerify, Role,
-    SHA256_DIGEST_LEN,
-    identity::{ASSERTION_LEN, SIGNATURE_LEN},
+    SHA256_DIGEST_LEN, identity::valid_proof_len,
 };
 
 const CLIENT_HELLO_LEN: usize = 8 + SHA256_DIGEST_LEN + ED25519_PUBLIC_KEY_LEN;
@@ -364,10 +363,7 @@ fn decode_server_complete(data: &[u8]) -> Result<ServerComplete> {
 }
 
 fn check_proof_len(data: &[u8]) -> Result<()> {
-    ensure!(
-        matches!(data.len(), SIGNATURE_LEN | ASSERTION_LEN),
-        "invalid signature length"
-    );
+    ensure!(valid_proof_len(data.len()), "invalid signature length");
     Ok(())
 }
 

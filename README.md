@@ -51,6 +51,19 @@ $ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
 
+### Experimental composite software identities
+
+Generate an ML-DSA-44 plus ECDSA P-256 identity with
+`axsh-keygen --algorithm mldsa44-es256 composite.key`. Use the usual
+`axsh-pubkey`, trust files, and `-k` option. Both peers need a version of
+axsh that supports the composite identity. Either side can still use an
+existing ML-DSA-44 identity.
+
+The composite signature follows
+[draft-ietf-jose-pq-composite-sigs-07](https://datatracker.ietf.org/doc/html/draft-ietf-jose-pq-composite-sigs-07),
+which proposes COSE algorithm `-54`. axsh uses the signature algorithm
+inside its existing handshake packet format.
+
 ### FIDO2 hardware identities (Linux)
 
 Hardware keys use standard CTAP2 over hidraw. Give the operating account
@@ -63,6 +76,11 @@ Use either command in place of the corresponding software key generation:
 axsh-keygen --fido2 --role client client.key
 axsh-keygen --fido2 --role server server.key
 ```
+
+For an authenticator that supports the draft composite algorithm, add
+`--algorithm mldsa44-es256` to either FIDO2 enrollment command. axsh
+requests COSE `-54` and verifies both signature components. Older
+firmware may reject that algorithm.
 
 With multiple authenticators, pass `--device /dev/hidrawN` at enrollment and
 to the client or daemon using the credential. Use `axsh-pubkey` and `-k` as

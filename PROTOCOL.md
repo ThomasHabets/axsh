@@ -54,6 +54,25 @@ role. Client assertions must set UP; tag 3 additionally requires signed UV (flag
 The role is part of both the transcript challenge and the pinned hardware
 identity. Ephemeral payload keys and their counters work as before.
 
+### Experimental composite proofs
+
+Identity tag 4 uses the trust-file label `axsh-mldsa44-es256-draft07`.
+Its public key is the 1312-byte ML-DSA-44 public key followed by the
+65-byte uncompressed P-256 point. The identity digest covers the tag
+and both component keys.
+
+The proof applies the ML-DSA-44-ES256 algorithm from the JOSE/COSE
+composite signatures draft revision 07 to the same 32-byte axsh
+challenge defined above. The application context is empty. The software proof
+contains a 2420-byte ML-DSA signature followed by the DER ECDSA
+signature, up to 72 bytes. Both components must verify.
+
+FIDO2 composite identity tags 5, 6, and 7 use the same policies as
+tags 1, 2, and 3 respectively. Their trust-file labels add the
+`-es256-draft07` suffix after `mldsa44` in place of `-v1`. These
+proofs prepend the usual authenticator data to the complete composite
+signature over `authenticatorData || challenge`.
+
 ### Known-hosts path
 
 ```text

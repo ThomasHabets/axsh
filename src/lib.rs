@@ -16,9 +16,10 @@ use log::warn;
 
 mod base64;
 mod client;
+mod composite;
 mod fido2;
 mod identity;
-pub use identity::{ConnSign, ConnVerify, Role};
+pub use identity::{Algorithm, ConnSign, ConnVerify, Role};
 pub mod hdlc;
 mod packet;
 mod server;
@@ -31,16 +32,25 @@ pub use server::ServerStream;
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
 pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
 pub const SHA256_DIGEST_LEN: usize = 32;
+const CONN_KEY_KINDS: [&str; 8] = [
+    "axsh-mldsa44-v1",
+    "axsh-fido2-client-mldsa44-v1",
+    "axsh-fido2-server-mldsa44-v1",
+    "axsh-fido2-client-uv-mldsa44-v1",
+    composite::KEY_KIND,
+    "axsh-fido2-client-mldsa44-es256-draft07",
+    "axsh-fido2-server-mldsa44-es256-draft07",
+    "axsh-fido2-client-uv-mldsa44-es256-draft07",
+];
+
 /// Text label corresponding to the tag included in the identity fingerprint.
 #[must_use]
 pub fn conn_key_kind(public_key: &[u8]) -> &'static str {
-    match public_key.first() {
-        Some(0) => "axsh-mldsa44-v1",
-        Some(1) => "axsh-fido2-client-mldsa44-v1",
-        Some(3) => "axsh-fido2-client-uv-mldsa44-v1",
-        Some(2) => "axsh-fido2-server-mldsa44-v1",
-        _ => "unknown",
-    }
+    public_key
+        .first()
+        .and_then(|tag| CONN_KEY_KINDS.get(usize::from(*tag)))
+        .copied()
+        .unwrap_or("unknown")
 }
 
 /// Limit session idle time to 1h so that an active attacker with a slow quantum
@@ -118,18 +128,18 @@ pub fn parse_authorized_conn_key(line: &str) -> Result<Vec<u8>> {
     let (kind, encoded) = line
         .split_once(' ')
         .ok_or_else(|| anyhow::anyhow!("missing key type or key data"))?;
-    if !matches!(
-        kind,
-        "axsh-fido2-client-uv-mldsa44-v1"
-            | "axsh-mldsa44-v1"
-            | "axsh-fido2-client-mldsa44-v1"
-            | "axsh-fido2-server-mldsa44-v1"
-    ) {
+    if !CONN_KEY_KINDS.contains(&kind) {
         bail!("unsupported key type {kind}; re-enroll with axsh-keygen");
     }
     let public = decode_base64(encoded)?;
-    if public.len() != 1 + identity::PUBLIC_LEN || kind != conn_key_kind(&public) {
-        bail!("invalid ML-DSA-44 public identity or mismatched key type");
+    let actual_kind = conn_key_kind(&public);
+    let expected_len = if matches!(public.first(), Some(4..=7)) {
+        composite::PUBLIC_KEY_LEN
+    } else {
+        identity::PUBLIC_LEN
+    };
+    if public.len() != 1 + expected_len || kind != actual_kind {
+        bail!("invalid public identity length or mismatched key type");
     }
     Ok(public)
 }

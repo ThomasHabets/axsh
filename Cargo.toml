@@ -14,6 +14,7 @@ agw = "0.12.2"
 #agw = { path = "../agw" }
 anyhow = "1.0.102"
 aws-lc-rs = "1.19.0"
+aws-lc-sys = "0.47.0"
 clap = { version = "4.6.1", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 log = "0.4.29"

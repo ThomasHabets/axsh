@@ -21,16 +21,18 @@ use ctap::{
     pin::{self, PinUvAuthToken},
 };
 
-use crate::{
-    Role,
-    identity::{PUBLIC_LEN, SIGNATURE_LEN},
-    sha256_bytes,
-};
+use crate::{Algorithm, Role, sha256_bytes};
 
 const MAKE_CREDENTIAL: u8 = 0x01;
 const GET_ASSERTION: u8 = 0x02;
 const PIN_REQUIRED: u8 = 0x36;
-const ML_DSA_44: Value = Value::NInt(47);
+const UNSUPPORTED_ALGORITHM: u8 = 0x26;
+fn cose_algorithm(algorithm: Algorithm) -> Value {
+    match algorithm {
+        Algorithm::Mldsa44 => Value::NInt(47),      // -48
+        Algorithm::Mldsa44Es256 => Value::NInt(53), // Draft -54
+    }
+}
 
 pub(crate) struct Enrollment {
     pub public_key: Vec<u8>,
@@ -161,7 +163,7 @@ pub(crate) struct Token<D> {
 }
 
 impl<D: CtapTransport> Token<D> {
-    pub(crate) fn enroll(&mut self, role: Role) -> Result<Enrollment> {
+    pub(crate) fn enroll(&mut self, role: Role, algorithm: Algorithm) -> Result<Enrollment> {
         let info = ctap::get_info(&mut self.device)?;
         let rng = aws_lc_rs::rand::SystemRandom::new();
         let challenge = aws_lc_rs::rand::generate::<[u8; 32]>(&rng)?.expose();
@@ -203,7 +205,7 @@ impl<D: CtapTransport> Token<D> {
                 field(
                     4,
                     Value::Array(vec![map([
-                        ("alg", ML_DSA_44),
+                        ("alg", cose_algorithm(algorithm)),
                         ("type", text("public-key")),
                     ])]),
                 ),
@@ -227,14 +229,23 @@ impl<D: CtapTransport> Token<D> {
                 let token = self.pin_token(&info, &pin, pin::MAKE_CREDENTIAL, rp)?;
                 create(self, Some(&token))?
             }
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<Status>(),
+                    Some(Status(UNSUPPORTED_ALGORITHM))
+                ) =>
+            {
+                return Err(error).context(format!("authenticator does not support {algorithm:?}"));
+            }
             result => result?,
         };
-        parse_enrollment(&response, rp, require_uv)
+        parse_enrollment(&response, rp, require_uv, algorithm)
     }
 
     pub(crate) fn assertion(
         &mut self,
         role: Role,
+        algorithm: Algorithm,
         require_uv: bool,
         id: &[u8],
         challenge: [u8; 32],
@@ -275,8 +286,8 @@ impl<D: CtapTransport> Token<D> {
         let auth_data = bytes_field(&reply, 2)?;
         let signature = bytes_field(&reply, 3)?;
         ensure!(
-            auth_data.len() == 37 && signature.len() == SIGNATURE_LEN,
-            "invalid ML-DSA-44 assertion length"
+            auth_data.len() == 37 && algorithm.valid_signature_len(signature.len()),
+            "invalid authenticator assertion length for {algorithm:?}"
         );
         Ok([auth_data, signature].concat())
     }
@@ -305,7 +316,12 @@ impl<D: CtapTransport> Token<D> {
     }
 }
 
-fn parse_enrollment(reply: &Value, rp: &str, require_uv: bool) -> Result<Enrollment> {
+fn parse_enrollment(
+    reply: &Value,
+    rp: &str,
+    require_uv: bool,
+    algorithm: Algorithm,
+) -> Result<Enrollment> {
     let data = bytes_field(reply, 2)?;
     let parsed = parse_auth_data(data)?;
     ensure!(
@@ -338,15 +354,15 @@ fn parse_enrollment(reply: &Value, rp: &str, require_uv: bool) -> Result<Enrollm
     };
     ensure!(
         key_field(Value::UInt(1)) == Some(&Value::UInt(7))
-            && key_field(Value::UInt(3)) == Some(&ML_DSA_44),
-        "expected ML-DSA-44 COSE key"
+            && key_field(Value::UInt(3)) == Some(&cose_algorithm(algorithm)),
+        "expected {algorithm:?} AKP COSE key"
     );
     let public_key = key_field(Value::NInt(0))
         .and_then(Value::as_bytes)
-        .context("missing ML-DSA-44 public key")?;
+        .context("missing authenticator public key")?;
     ensure!(
-        public_key.len() == PUBLIC_LEN,
-        "invalid ML-DSA-44 public key length"
+        public_key.len() == algorithm.public_len(),
+        "invalid authenticator public key length for {algorithm:?}"
     );
     Ok(Enrollment {
         public_key: public_key.to_vec(),
@@ -456,8 +472,10 @@ mod tests {
         hid::CTAPHID_CBOR,
     };
     use super::*;
+    use crate::identity::SIGNATURE_LEN;
 
     struct MockDevice {
+        algorithm: Algorithm,
         exchanges: std::collections::VecDeque<(u8, Value)>,
     }
 
@@ -471,7 +489,11 @@ mod tests {
                 assert_eq!(trailing, []);
                 if expected == MAKE_CREDENTIAL {
                     let parameters = request.get_uint_key(4).unwrap().as_array().unwrap();
-                    assert_eq!(text_field(&parameters[0], "alg"), Some(&ML_DSA_44));
+                    let expected = match self.algorithm {
+                        Algorithm::Mldsa44 => Value::NInt(47),
+                        Algorithm::Mldsa44Es256 => Value::NInt(53),
+                    };
+                    assert_eq!(text_field(&parameters[0], "alg"), Some(&expected));
                     assert!(request.get_uint_key(8).is_none());
                 } else {
                     let options = request.get_uint_key(5).unwrap();
@@ -483,15 +505,18 @@ mod tests {
         }
     }
 
-    fn enrollment_reply(role: Role, flags: u8, protection: u64) -> Value {
+    fn enrollment_reply(role: Role, flags: u8, protection: u64, algorithm: Algorithm) -> Value {
         let mut data = sha256_bytes(role.rp().as_bytes()).to_vec();
         data.push(flags | FLAG_AT | FLAG_ED);
         data.extend([0; 20]);
         data.extend([0, 1, 9]);
         data.extend(cbor::encode(&Value::Map(vec![
             field(1, Value::UInt(7)),
-            field(3, ML_DSA_44),
-            (Value::NInt(0), Value::Bytes(vec![0; PUBLIC_LEN])),
+            field(3, cose_algorithm(algorithm)),
+            (
+                Value::NInt(0),
+                Value::Bytes(vec![0; algorithm.public_len()]),
+            ),
         ])));
         data.extend(cbor::encode(&map([(
             "credProtect",
@@ -502,8 +527,20 @@ mod tests {
 
     #[test]
     fn unattended_enrollment_and_assertion() -> Result<()> {
+        for algorithm in [Algorithm::Mldsa44, Algorithm::Mldsa44Es256] {
+            exercise_unattended(algorithm)?;
+        }
+        Ok(())
+    }
+
+    fn exercise_unattended(algorithm: Algorithm) -> Result<()> {
+        let len = match algorithm {
+            Algorithm::Mldsa44 => SIGNATURE_LEN,
+            Algorithm::Mldsa44Es256 => SIGNATURE_LEN + 70,
+        };
         let mut token = Token {
             device: MockDevice {
+                algorithm,
                 exchanges: [
                     (
                         4,
@@ -512,12 +549,15 @@ mod tests {
                             field(3, Value::Bytes(vec![0; 16])),
                         ]),
                     ),
-                    (MAKE_CREDENTIAL, enrollment_reply(Role::Server, FLAG_UP, 1)),
+                    (
+                        MAKE_CREDENTIAL,
+                        enrollment_reply(Role::Server, FLAG_UP, 1, algorithm),
+                    ),
                     (
                         GET_ASSERTION,
                         Value::Map(vec![
                             field(2, Value::Bytes(vec![0; 37])),
-                            field(3, Value::Bytes(vec![42; SIGNATURE_LEN])),
+                            field(3, Value::Bytes(vec![42; len])),
                         ]),
                     ),
                 ]
@@ -526,11 +566,17 @@ mod tests {
             cancel: Arc::default(),
             reject_touch: Arc::default(),
         };
-        let enrolled = token.enroll(Role::Server)?;
+        let enrolled = token.enroll(Role::Server, algorithm)?;
         assert_eq!(enrolled.credential, [9]);
         assert!(!enrolled.require_uv);
-        let proof = token.assertion(Role::Server, false, &enrolled.credential, [42; 32])?;
-        assert_eq!(&proof[37..], &[42; SIGNATURE_LEN]);
+        let proof = token.assertion(
+            Role::Server,
+            algorithm,
+            false,
+            &enrolled.credential,
+            [42; 32],
+        )?;
+        assert_eq!(&proof[37..], &vec![42; len]);
         assert!(token.reject_touch.load(Ordering::Relaxed));
         Ok(())
     }
@@ -542,12 +588,15 @@ mod tests {
             (FLAG_UP | FLAG_UV, 2, false),
             (FLAG_UP | FLAG_UV, 3, true),
         ] {
-            let reply = enrollment_reply(Role::Client, flags, protection);
+            let reply = enrollment_reply(Role::Client, flags, protection, Algorithm::Mldsa44);
             assert_eq!(
-                parse_enrollment(&reply, Role::Client.rp(), true).is_ok(),
+                parse_enrollment(&reply, Role::Client.rp(), true, Algorithm::Mldsa44).is_ok(),
                 accepted
             );
-            assert!(parse_enrollment(&reply, Role::Server.rp(), true).is_err());
+            assert!(
+                parse_enrollment(&reply, Role::Client.rp(), true, Algorithm::Mldsa44Es256).is_err()
+            );
+            assert!(parse_enrollment(&reply, Role::Server.rp(), true, Algorithm::Mldsa44).is_err());
         }
     }
 }
