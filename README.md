@@ -9,10 +9,6 @@ Servers and clients authenticate each handshake with ML-DSA-44. The identity
 can live in a software key file or on a FIDO2 authenticator. Each session
 uses fresh Ed25519 keys to sign payloads.
 
-## FIDO2 TODO
-
-* Why are fido2 and software keys different types? They're the samething, right?
-
 ## Compliance
 
 Everything sent over the air is clear text. Nothing is encrypted or otherwise

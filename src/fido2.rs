@@ -11,13 +11,14 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use keyroost_ctap::{
-    CtapError, CtapHidDevice,
+mod ctap;
+
+use ctap::{
+    CtapTransport, Status,
     auth_data::{FLAG_UV, parse_auth_data},
     cbor::{self, Value},
-    client_pin::{self, PinUvAuthToken, TokenSource, permissions},
-    hid::{CTAPHID_CBOR, KEEPALIVE_STATUS_UPNEEDED},
-    transport::CtapTransport,
+    hid::{CtapHidDevice, KEEPALIVE_STATUS_UPNEEDED},
+    pin::{self, PinUvAuthToken},
 };
 
 use crate::{
@@ -62,9 +63,8 @@ pub(crate) async fn run<T: Send + 'static>(
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
-        let (mut device, info) = CtapHidDevice::open(&path)
+        let mut device = CtapHidDevice::open(&path)
             .with_context(|| format!("opening FIDO2 channel on {}", path.display()))?;
-        ensure!(info.supports_cbor(), "device does not support CTAP2");
         device.set_cancel_flag(cancel.clone());
         let unexpected_touch = Arc::new(AtomicBool::new(false));
         let reject_touch = Arc::new(AtomicBool::new(false));
@@ -162,7 +162,7 @@ pub(crate) struct Token<D> {
 
 impl<D: CtapTransport> Token<D> {
     pub(crate) fn enroll(&mut self, role: Role) -> Result<Enrollment> {
-        let info = keyroost_ctap::get_info(&mut self.device)?;
+        let info = ctap::get_info(&mut self.device)?;
         let rng = aws_lc_rs::rand::SystemRandom::new();
         let challenge = aws_lc_rs::rand::generate::<[u8; 32]>(&rng)?.expose();
         let user_id = aws_lc_rs::rand::generate::<[u8; 32]>(&rng)?.expose();
@@ -179,10 +179,14 @@ impl<D: CtapTransport> Token<D> {
         let mut auth = None;
         if require_uv {
             ensure!(
-                info.extensions.iter().any(|ext| ext == "credProtect"),
+                info.get_uint_key(2)
+                    .and_then(Value::as_array)
+                    .is_some_and(|extensions| extensions
+                        .iter()
+                        .any(|ext| ext.as_text() == Some("credProtect"))),
                 "authenticator lacks credProtect for PIN-required credentials"
             );
-            auth = Some(self.pin_token(&info, &pin, permissions::MAKE_CREDENTIAL, rp)?);
+            auth = Some(self.pin_token(&info, &pin, pin::MAKE_CREDENTIAL, rp)?);
         }
         let create = |token: &mut Self, auth: Option<&PinUvAuthToken>| {
             let mut fields = vec![
@@ -215,12 +219,12 @@ impl<D: CtapTransport> Token<D> {
         let response = match create(self, auth.as_ref()) {
             Err(error)
                 if !require_uv
-                    && error.downcast_ref::<CtapError>().is_some_and(|status| {
-                        matches!(status, CtapError::StatusCode(PIN_REQUIRED))
-                    }) =>
+                    && error
+                        .downcast_ref::<Status>()
+                        .is_some_and(|status| matches!(status, Status(PIN_REQUIRED))) =>
             {
                 let pin = read_pin("Authenticator requires a provisioning PIN: ", &self.cancel)?;
-                let token = self.pin_token(&info, &pin, permissions::MAKE_CREDENTIAL, rp)?;
+                let token = self.pin_token(&info, &pin, pin::MAKE_CREDENTIAL, rp)?;
                 create(self, Some(&token))?
             }
             result => result?,
@@ -238,9 +242,9 @@ impl<D: CtapTransport> Token<D> {
         let touch = role == Role::Client;
         let rp = role.rp();
         let auth = if require_uv {
-            let info = keyroost_ctap::get_info(&mut self.device)?;
+            let info = ctap::get_info(&mut self.device)?;
             let pin = read_pin("Client authenticator PIN: ", &self.cancel)?;
-            Some(self.pin_token(&info, &pin, permissions::GET_ASSERTION, rp)?)
+            Some(self.pin_token(&info, &pin, pin::GET_ASSERTION, rp)?)
         } else {
             None
         };
@@ -279,9 +283,9 @@ impl<D: CtapTransport> Token<D> {
 
     fn pin_token(
         &mut self,
-        info: &keyroost_ctap::AuthenticatorInfo,
+        info: &Value,
         pin: &str,
-        permission: u32,
+        permission: u64,
         rp: &str,
     ) -> Result<PinUvAuthToken> {
         ensure!(!pin.is_empty(), "authenticator PIN required");
@@ -289,15 +293,7 @@ impl<D: CtapTransport> Token<D> {
             !self.cancel.load(Ordering::Relaxed),
             "FIDO2 operation cancelled"
         );
-        let (token, _) = client_pin::get_token(
-            &mut self.device,
-            info,
-            TokenSource::Pin(pin),
-            permission,
-            Some(rp),
-            &mut || {},
-        )?;
-        Ok(token)
+        pin::get_token(&mut self.device, info, pin, permission, rp)
     }
 
     fn transact(&mut self, command: u8, fields: Vec<(Value, Value)>) -> Result<Value> {
@@ -305,16 +301,7 @@ impl<D: CtapTransport> Token<D> {
             !self.cancel.load(Ordering::Relaxed),
             "FIDO2 operation cancelled"
         );
-        let mut payload = vec![command];
-        payload.extend(cbor::encode(&Value::Map(fields)));
-        let response = self.device.transact(CTAPHID_CBOR, &payload)?;
-        let (&status, body) = response.split_first().context("missing CTAP status")?;
-        if status != 0 {
-            return Err(CtapError::StatusCode(status).into());
-        }
-        let (response, trailing) = cbor::decode(body)?;
-        ensure!(trailing.is_empty(), "trailing data in CTAP reply");
-        Ok(response)
+        ctap::command(&mut self.device, command, fields)
     }
 }
 
@@ -405,7 +392,7 @@ fn append_auth(
 ) {
     if let Some(token) = auth {
         fields.push(field(key, Value::Bytes(token.authenticate(challenge))));
-        fields.push(field(key + 1, Value::UInt(u64::from(token.protocol))));
+        fields.push(field(key + 1, Value::UInt(token.protocol)));
     }
 }
 
@@ -464,15 +451,18 @@ fn read_pin(prompt: &str, cancel: &AtomicBool) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::ctap::{
+        auth_data::{FLAG_AT, FLAG_ED, FLAG_UP},
+        hid::CTAPHID_CBOR,
+    };
     use super::*;
-    use keyroost_ctap::auth_data::{FLAG_AT, FLAG_ED, FLAG_UP};
 
     struct MockDevice {
         exchanges: std::collections::VecDeque<(u8, Value)>,
     }
 
     impl CtapTransport for MockDevice {
-        fn transact(&mut self, cmd: u8, payload: &[u8]) -> std::result::Result<Vec<u8>, CtapError> {
+        fn transact(&mut self, cmd: u8, payload: &[u8]) -> Result<Vec<u8>> {
             assert_eq!(cmd, CTAPHID_CBOR);
             let (expected, response) = self.exchanges.pop_front().expect("unexpected command");
             assert_eq!(payload[0], expected);
