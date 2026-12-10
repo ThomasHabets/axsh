@@ -3,3 +3,6 @@
 *~
 *.swo
 attic/
+authorized_keys
+known_hosts
+*.key
