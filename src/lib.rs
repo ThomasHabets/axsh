@@ -26,6 +26,7 @@ mod server;
 mod transport;
 pub use base64::{decode_base64, encode_base64};
 pub use client::ClientStream;
+pub use fido2::fido2_algorithms;
 pub use packet::{ClientHello, Packet, ServerComplete, ServerHello, ServerPubkey};
 pub use server::ServerStream;
 

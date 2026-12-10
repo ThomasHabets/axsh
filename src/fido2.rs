@@ -105,6 +105,37 @@ pub(crate) async fn run<T: Send + 'static>(
     result
 }
 
+/// Read the COSE algorithm IDs advertised by a FIDO2 authenticator.
+/// Returns `None` when the device omits the algorithm list.
+pub async fn fido2_algorithms(device: Option<String>) -> Result<Option<Vec<i128>>> {
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        run(device, |token| {
+            advertised_algorithms(&ctap::get_info(&mut token.device)?)
+        }),
+    )
+    .await
+    .context("timed out querying FIDO2 algorithms")?
+}
+
+fn advertised_algorithms(info: &Value) -> Result<Option<Vec<i128>>> {
+    let Some(algorithms) = info.get_uint_key(10) else {
+        return Ok(None);
+    };
+    let algorithms = algorithms
+        .as_array()
+        .context("invalid FIDO2 algorithm list")?;
+    algorithms
+        .iter()
+        .map(|entry| match text_field(entry, "alg") {
+            Some(Value::UInt(id)) => Ok(i128::from(*id)),
+            Some(Value::NInt(id)) => Ok(-1 - i128::from(*id)),
+            _ => bail!("missing or invalid COSE algorithm ID"),
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
+}
+
 fn discover() -> Result<PathBuf> {
     let mut devices = Vec::new();
     for entry in
@@ -562,6 +593,18 @@ mod tests {
             Value::UInt(protection),
         )])));
         Value::Map(vec![field(2, Value::Bytes(data))])
+    }
+
+    #[test]
+    fn advertised_algorithm_ids_include_unknown_values() -> Result<()> {
+        let entry = |id| map([("alg", id), ("type", text("public-key"))]);
+        let info = Value::Map(vec![field(
+            10,
+            Value::Array(vec![entry(Value::NInt(49)), entry(Value::UInt(1234))]),
+        )]);
+        assert_eq!(advertised_algorithms(&info)?, Some(vec![-50, 1234]));
+        assert_eq!(advertised_algorithms(&Value::Map(vec![]))?, None);
+        Ok(())
     }
 
     #[test]

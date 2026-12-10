@@ -102,6 +102,11 @@ For an authenticator that supports the draft composite algorithm, add
 requests COSE `-54` and verifies both signature components. Older
 firmware may reject that algorithm.
 
+List the algorithms advertised by a device with
+`axsh-keygen --list`, or select one with
+`axsh-keygen --list --device /dev/hidrawN`. The listing shows signed COSE
+IDs and the corresponding `--algorithm` names where axsh recognizes them.
+
 With multiple authenticators, pass `--device /dev/hidrawN` at enrollment and
 to the client or daemon using the credential. Use `axsh-pubkey` and `-k` as
 above. The file holds a public key and credential handle; keep it with the

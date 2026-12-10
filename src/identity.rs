@@ -58,6 +58,14 @@ impl Algorithm {
         }
     }
 
+    /// Look up an algorithm by its signed COSE identifier.
+    #[must_use]
+    pub fn from_cose_id(id: i128) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|algorithm| i128::from(algorithm.cose_id()) == id)
+    }
+
     pub(crate) fn public_len(self) -> usize {
         match self {
             Self::Mldsa44 => PUBLIC_LEN,
