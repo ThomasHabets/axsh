@@ -67,6 +67,10 @@ FIDO2 enrollment requests the chosen algorithm from the authenticator.
 | `es512` | -36 | ECDSA P-521 with SHA-512 |
 | `eddsa` (alias `ed25519`) | -8 | Ed25519 |
 | `mldsa44-es256` | -54 (draft) | Composite ML-DSA-44 and ECDSA P-256 |
+| `mldsa65-es256` | -55 (draft) | Composite ML-DSA-65 and ECDSA P-256 |
+| `mldsa65-es384` | -56 (draft) | Composite ML-DSA-65 and ECDSA P-384 |
+| `mldsa87-es384` | -57 (draft) | Composite ML-DSA-87 and ECDSA P-384 |
+| `mldsa44-ed25519` | -58 (draft) | Composite ML-DSA-44 and Ed25519 |
 
 The four classical algorithms provide classical handshake authentication.
 Both peers must recognize the algorithm encoded in each trusted identity.
@@ -81,7 +85,7 @@ existing ML-DSA-44 identity.
 
 The composite signature follows
 [draft-ietf-jose-pq-composite-sigs-07](https://datatracker.ietf.org/doc/html/draft-ietf-jose-pq-composite-sigs-07),
-which proposes COSE algorithm `-54`. axsh uses the signature algorithm
+which proposes COSE IDs `-54` through `-58`. axsh uses these algorithms
 inside its existing handshake packet format.
 
 ### FIDO2 hardware identities (Linux)
@@ -97,10 +101,9 @@ axsh-keygen --fido2 --role client client.key
 axsh-keygen --fido2 --role server server.key
 ```
 
-For an authenticator that supports the draft composite algorithm, add
-`--algorithm mldsa44-es256` to either FIDO2 enrollment command. axsh
-requests COSE `-54` and verifies both signature components. Older
-firmware may reject that algorithm.
+For a FIDO2 authenticator that implements a draft composite algorithm,
+select it with `--algorithm`. Enrollment requests its COSE ID and
+axsh verifies both signature components.
 
 List the algorithms advertised by a device with
 `axsh-keygen --list`, or select one with

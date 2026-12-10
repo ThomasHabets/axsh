@@ -29,10 +29,14 @@ pub enum Algorithm {
     Es512 = 6,
     #[value(alias = "ed25519")]
     Eddsa = 7,
+    Mldsa65Es256 = 8,
+    Mldsa65Es384 = 9,
+    Mldsa87Es384 = 10,
+    Mldsa44Ed25519 = 11,
 }
 
 impl Algorithm {
-    pub(crate) const ALL: [Self; 8] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Mldsa44,
         Self::Mldsa44Es256,
         Self::Mldsa65,
@@ -41,6 +45,10 @@ impl Algorithm {
         Self::Es384,
         Self::Es512,
         Self::Eddsa,
+        Self::Mldsa65Es256,
+        Self::Mldsa65Es384,
+        Self::Mldsa87Es384,
+        Self::Mldsa44Ed25519,
     ];
 
     /// Signed COSE algorithm ID. The composite ID follows draft revision 07.
@@ -55,6 +63,10 @@ impl Algorithm {
             Self::Es384 => -35,
             Self::Es512 => -36,
             Self::Eddsa => -8,
+            Self::Mldsa65Es256 => -55,
+            Self::Mldsa65Es384 => -56,
+            Self::Mldsa87Es384 => -57,
+            Self::Mldsa44Ed25519 => -58,
         }
     }
 
@@ -69,33 +81,36 @@ impl Algorithm {
     pub(crate) fn public_len(self) -> usize {
         match self {
             Self::Mldsa44 => PUBLIC_LEN,
-            Self::Mldsa44Es256 => composite::PUBLIC_KEY_LEN,
+
             Self::Mldsa65 => 1952,
             Self::Mldsa87 => 2592,
             Self::Es256 => 65,
             Self::Es384 => 97,
             Self::Es512 => 133,
             Self::Eddsa => 32,
+            _ => composite::Suite::from_algorithm(self)
+                .expect("composite algorithm")
+                .public_len(),
         }
     }
 
     pub(crate) fn valid_signature_len(self, len: usize) -> bool {
         match self {
             Self::Mldsa44 => len == SIGNATURE_LEN,
-            Self::Mldsa44Es256 => composite::SIGNATURE_LENGTHS.contains(&len),
+
             Self::Mldsa65 => len == 3309,
             Self::Mldsa87 => len == 4627,
             Self::Es256 => (8..=72).contains(&len),
             Self::Es384 => (8..=104).contains(&len),
             Self::Es512 => (8..=139).contains(&len),
             Self::Eddsa => len == 64,
+            _ => composite::Suite::from_algorithm(self)
+                .expect("composite algorithm")
+                .valid_signature_len(len),
         }
     }
 
-    fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-        if self == Self::Mldsa44Es256 {
-            return composite::verify(key, message, signature).is_ok();
-        }
+    pub(crate) fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
         let verifier: &dyn VerificationAlgorithm = match self {
             Self::Mldsa44 => &signature::ML_DSA_44,
             Self::Mldsa65 => &signature::ML_DSA_65,
@@ -104,14 +119,19 @@ impl Algorithm {
             Self::Es384 => &signature::ECDSA_P384_SHA384_ASN1,
             Self::Es512 => &signature::ECDSA_P521_SHA512_ASN1,
             Self::Eddsa => &signature::ED25519,
-            Self::Mldsa44Es256 => unreachable!(),
+            _ => {
+                return composite::Suite::from_algorithm(self)
+                    .expect("composite algorithm")
+                    .verify(key, message, signature)
+                    .is_ok();
+            }
         };
         UnparsedPublicKey::new(verifier, key)
             .verify(message, signature)
             .is_ok()
     }
 
-    fn pq_signer(self) -> Option<&'static PqdsaSigningAlgorithm> {
+    pub(crate) fn pq_signer(self) -> Option<&'static PqdsaSigningAlgorithm> {
         match self {
             Self::Mldsa44 => Some(&ML_DSA_44_SIGNING),
             Self::Mldsa65 => Some(&signature::ML_DSA_65_SIGNING),
@@ -120,7 +140,7 @@ impl Algorithm {
         }
     }
 
-    fn ec_signer(self) -> Option<&'static EcdsaSigningAlgorithm> {
+    pub(crate) fn ec_signer(self) -> Option<&'static EcdsaSigningAlgorithm> {
         match self {
             Self::Es256 => Some(&signature::ECDSA_P256_SHA256_ASN1_SIGNING),
             Self::Es384 => Some(&signature::ECDSA_P384_SHA384_ASN1_SIGNING),
@@ -222,7 +242,9 @@ impl SoftwareKey {
         if algorithm == Algorithm::Eddsa {
             return Ok(Self::Ed(Ed25519KeyPair::generate()?));
         }
-        Ok(Self::Composite(composite::SoftwareKey::generate()?))
+        Ok(Self::Composite(composite::SoftwareKey::generate(
+            composite::Suite::from_algorithm(algorithm).expect("composite algorithm"),
+        )?))
     }
 
     fn from_bytes(algorithm: Algorithm, bytes: &[u8]) -> Result<Self> {
@@ -235,7 +257,10 @@ impl SoftwareKey {
         if algorithm == Algorithm::Eddsa {
             return Ok(Self::Ed(Ed25519KeyPair::from_pkcs8(bytes)?));
         }
-        Ok(Self::Composite(composite::SoftwareKey::from_bytes(bytes)?))
+        Ok(Self::Composite(composite::SoftwareKey::from_bytes(
+            composite::Suite::from_algorithm(algorithm).expect("composite algorithm"),
+            bytes,
+        )?))
     }
 
     fn to_bytes(&self) -> Result<Vec<u8>> {
@@ -243,7 +268,7 @@ impl SoftwareKey {
             Self::Pq(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
             Self::Ec(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
             Self::Ed(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
-            Self::Composite(key) => key.to_bytes(),
+            Self::Composite(key) => key.to_bytes()?,
         })
     }
 

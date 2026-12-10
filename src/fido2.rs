@@ -543,7 +543,8 @@ mod tests {
                 assert_eq!(trailing, []);
                 if expected == MAKE_CREDENTIAL {
                     let parameters = request.get_uint_key(4).unwrap().as_array().unwrap();
-                    let expected = [47, 53, 48, 49, 6, 34, 35, 7][self.algorithm as usize];
+                    let expected =
+                        [47, 53, 48, 49, 6, 34, 35, 7, 54, 55, 56, 57][self.algorithm as usize];
                     let expected = Value::NInt(expected);
                     assert_eq!(text_field(&parameters[0], "alg"), Some(&expected));
                     assert!(request.get_uint_key(8).is_none());

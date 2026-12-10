@@ -56,22 +56,28 @@ identity. Ephemeral payload keys and their counters work as before.
 
 ### Experimental composite proofs
 
-Identity tag 4 uses the trust-file label `axsh-mldsa44-es256-draft07`.
-Its public key is the 1312-byte ML-DSA-44 public key followed by the
-65-byte uncompressed P-256 point. The identity digest covers the tag
-and both component keys.
+Each draft composite algorithm has four consecutive identity tags for
+software, FIDO2 client, FIDO2 server, and FIDO2 client requiring UV.
 
-The proof applies the ML-DSA-44-ES256 algorithm from the JOSE/COSE
-composite signatures draft revision 07 to the same 32-byte axsh
-challenge defined above. The application context is empty. The software proof
-contains a 2420-byte ML-DSA signature followed by the DER ECDSA
-signature, up to 72 bytes. Both components must verify.
+| First tag | Algorithm label | Draft COSE ID |
+| ---: | --- | ---: |
+| 4 | `mldsa44-es256` | -54 |
+| 32 | `mldsa65-es256` | -55 |
+| 36 | `mldsa65-es384` | -56 |
+| 40 | `mldsa87-es384` | -57 |
+| 44 | `mldsa44-ed25519` | -58 |
 
-FIDO2 composite identity tags 5, 6, and 7 use the same policies as
-tags 1, 2, and 3 respectively. Their trust-file labels add the
-`-es256-draft07` suffix after `mldsa44` in place of `-v1`. These
-proofs prepend the usual authenticator data to the complete composite
-signature over `authenticatorData || challenge`.
+Trust-file labels use the algorithm and policy naming below with
+the suffix `-draft07`. Each public key concatenates the raw ML-DSA key
+with the uncompressed ECDSA point or raw Ed25519 key. The identity
+digest covers the tag and both component keys.
+
+Use JOSE/COSE composite signatures draft revision 07 with an empty
+application context. Software signs the axsh challenge. FIDO2 signs
+the authenticator data followed by the challenge and prepends the same
+authenticator data to the proof. The composite signature concatenates
+the raw ML-DSA signature with the DER ECDSA or raw Ed25519 signature.
+Both components must verify.
 
 ### Additional connection algorithms
 

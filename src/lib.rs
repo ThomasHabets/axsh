@@ -44,7 +44,7 @@ macro_rules! key_kinds {
     };
 }
 
-const CONN_KEY_KINDS: [[&str; 4]; 8] = [
+const CONN_KEY_KINDS: [[&str; 4]; 12] = [
     key_kinds!("mldsa44", "v1"),
     key_kinds!("mldsa44-es256", "draft07"),
     key_kinds!("mldsa65", "v1"),
@@ -53,6 +53,10 @@ const CONN_KEY_KINDS: [[&str; 4]; 8] = [
     key_kinds!("es384", "v1"),
     key_kinds!("es512", "v1"),
     key_kinds!("eddsa", "v1"),
+    key_kinds!("mldsa65-es256", "draft07"),
+    key_kinds!("mldsa65-es384", "draft07"),
+    key_kinds!("mldsa87-es384", "draft07"),
+    key_kinds!("mldsa44-ed25519", "draft07"),
 ];
 
 /// Text label corresponding to the tag included in the identity fingerprint.
