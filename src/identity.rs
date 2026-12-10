@@ -1,8 +1,12 @@
 use std::{path::Path, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use aws_lc_rs::signature::{
-    KeyPair, ML_DSA_44, ML_DSA_44_SIGNING, PqdsaKeyPair, UnparsedPublicKey,
+use aws_lc_rs::{
+    rand::SystemRandom,
+    signature::{
+        self, EcdsaKeyPair, EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair, ML_DSA_44_SIGNING,
+        PqdsaKeyPair, PqdsaSigningAlgorithm, UnparsedPublicKey, VerificationAlgorithm,
+    },
 };
 
 use crate::{composite, fido2, sha256_bytes};
@@ -10,21 +14,60 @@ use crate::{composite, fido2, sha256_bytes};
 const MAGIC: &[u8] = b"AXSHCK03";
 pub(crate) const PUBLIC_LEN: usize = 1312;
 pub(crate) const SIGNATURE_LEN: usize = 2420;
-const ASSERTION_LEN: usize = SIGNATURE_LEN + AUTH_DATA_LEN;
 
 /// The connection signature algorithm to request at key generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[repr(u8)]
 pub enum Algorithm {
     #[default]
-    Mldsa44,
-    Mldsa44Es256,
+    Mldsa44 = 0,
+    Mldsa44Es256 = 1,
+    Mldsa65 = 2,
+    Mldsa87 = 3,
+    Es256 = 4,
+    Es384 = 5,
+    Es512 = 6,
+    #[value(alias = "ed25519")]
+    Eddsa = 7,
 }
 
 impl Algorithm {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Mldsa44,
+        Self::Mldsa44Es256,
+        Self::Mldsa65,
+        Self::Mldsa87,
+        Self::Es256,
+        Self::Es384,
+        Self::Es512,
+        Self::Eddsa,
+    ];
+
+    /// Signed COSE algorithm ID. The composite ID follows draft revision 07.
+    #[must_use]
+    pub fn cose_id(self) -> i64 {
+        match self {
+            Self::Mldsa44 => -48,
+            Self::Mldsa44Es256 => -54,
+            Self::Mldsa65 => -49,
+            Self::Mldsa87 => -50,
+            Self::Es256 => -7,
+            Self::Es384 => -35,
+            Self::Es512 => -36,
+            Self::Eddsa => -8,
+        }
+    }
+
     pub(crate) fn public_len(self) -> usize {
         match self {
             Self::Mldsa44 => PUBLIC_LEN,
             Self::Mldsa44Es256 => composite::PUBLIC_KEY_LEN,
+            Self::Mldsa65 => 1952,
+            Self::Mldsa87 => 2592,
+            Self::Es256 => 65,
+            Self::Es384 => 97,
+            Self::Es512 => 133,
+            Self::Eddsa => 32,
         }
     }
 
@@ -32,51 +75,84 @@ impl Algorithm {
         match self {
             Self::Mldsa44 => len == SIGNATURE_LEN,
             Self::Mldsa44Es256 => composite::SIGNATURE_LENGTHS.contains(&len),
+            Self::Mldsa65 => len == 3309,
+            Self::Mldsa87 => len == 4627,
+            Self::Es256 => (8..=72).contains(&len),
+            Self::Es384 => (8..=104).contains(&len),
+            Self::Es512 => (8..=139).contains(&len),
+            Self::Eddsa => len == 64,
         }
     }
 
     fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-        match self {
-            Self::Mldsa44 => UnparsedPublicKey::new(&ML_DSA_44, key)
-                .verify(message, signature)
-                .is_ok(),
-            Self::Mldsa44Es256 => composite::verify(key, message, signature).is_ok(),
+        if self == Self::Mldsa44Es256 {
+            return composite::verify(key, message, signature).is_ok();
         }
+        let verifier: &dyn VerificationAlgorithm = match self {
+            Self::Mldsa44 => &signature::ML_DSA_44,
+            Self::Mldsa65 => &signature::ML_DSA_65,
+            Self::Mldsa87 => &signature::ML_DSA_87,
+            Self::Es256 => &signature::ECDSA_P256_SHA256_ASN1,
+            Self::Es384 => &signature::ECDSA_P384_SHA384_ASN1,
+            Self::Es512 => &signature::ECDSA_P521_SHA512_ASN1,
+            Self::Eddsa => &signature::ED25519,
+            Self::Mldsa44Es256 => unreachable!(),
+        };
+        UnparsedPublicKey::new(verifier, key)
+            .verify(message, signature)
+            .is_ok()
+    }
+
+    fn pq_signer(self) -> Option<&'static PqdsaSigningAlgorithm> {
+        match self {
+            Self::Mldsa44 => Some(&ML_DSA_44_SIGNING),
+            Self::Mldsa65 => Some(&signature::ML_DSA_65_SIGNING),
+            Self::Mldsa87 => Some(&signature::ML_DSA_87_SIGNING),
+            _ => None,
+        }
+    }
+
+    fn ec_signer(self) -> Option<&'static EcdsaSigningAlgorithm> {
+        match self {
+            Self::Es256 => Some(&signature::ECDSA_P256_SHA256_ASN1_SIGNING),
+            Self::Es384 => Some(&signature::ECDSA_P384_SHA384_ASN1_SIGNING),
+            Self::Es512 => Some(&signature::ECDSA_P521_SHA512_ASN1_SIGNING),
+            _ => None,
+        }
+    }
+
+    fn software_tag(self) -> u8 {
+        (self as u8) * 4
     }
 }
 
 const AUTH_DATA_LEN: usize = 37;
-pub(crate) const FIRST_COMPOSITE_TOKEN_TAG: u8 = 5;
+
+pub(crate) fn tagged_algorithm(tag: u8) -> Option<Algorithm> {
+    Algorithm::ALL.get(usize::from(tag / 4)).copied()
+}
 
 fn token_tag(algorithm: Algorithm, role: Role, require_uv: bool) -> u8 {
-    let policy = if require_uv { 3 } else { role.tag() };
-    match algorithm {
-        Algorithm::Mldsa44 => policy,
-        Algorithm::Mldsa44Es256 => policy + FIRST_COMPOSITE_TOKEN_TAG - 1,
-    }
+    algorithm.software_tag() + if require_uv { 3 } else { role.tag() }
 }
 
 fn token_policy(tag: u8) -> Option<(Algorithm, Role, bool)> {
-    let (algorithm, policy) = match tag {
-        1..=3 => (Algorithm::Mldsa44, tag),
-        5..=7 => (Algorithm::Mldsa44Es256, tag - FIRST_COMPOSITE_TOKEN_TAG + 1),
+    let (role, require_uv) = match tag % 4 {
+        1 => (Role::Client, false),
+        2 => (Role::Server, false),
+        3 => (Role::Client, true),
         _ => return None,
     };
-    let role = if policy == 2 {
-        Role::Server
-    } else {
-        Role::Client
-    };
-    Some((algorithm, role, policy == 3))
+    Some((tagged_algorithm(tag)?, role, require_uv))
 }
 
 pub(crate) fn valid_proof_len(len: usize) -> bool {
-    len == SIGNATURE_LEN
-        || len == ASSERTION_LEN
-        || composite::SIGNATURE_LENGTHS.contains(&len)
-        || len
-            .checked_sub(AUTH_DATA_LEN)
-            .is_some_and(|size| composite::SIGNATURE_LENGTHS.contains(&size))
+    Algorithm::ALL.into_iter().any(|algorithm| {
+        algorithm.valid_signature_len(len)
+            || len
+                .checked_sub(AUTH_DATA_LEN)
+                .is_some_and(|size| algorithm.valid_signature_len(size))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -110,8 +186,7 @@ pub struct ConnSign {
 enum Backend {
     #[cfg(test)]
     Simulated(Role, PqdsaKeyPair),
-    Software(PqdsaKeyPair),
-    Composite(Box<composite::SoftwareKey>),
+    Software(Algorithm, Box<SoftwareKey>),
     Token {
         algorithm: Algorithm,
         role: Role,
@@ -119,6 +194,72 @@ enum Backend {
         public: Vec<u8>,
         credential: Vec<u8>,
     },
+}
+
+enum SoftwareKey {
+    Pq(PqdsaKeyPair),
+    Ec(EcdsaKeyPair),
+    Ed(Ed25519KeyPair),
+    Composite(composite::SoftwareKey),
+}
+
+impl SoftwareKey {
+    fn generate(algorithm: Algorithm) -> Result<Self> {
+        if let Some(pq) = algorithm.pq_signer() {
+            return Ok(Self::Pq(PqdsaKeyPair::generate(pq)?));
+        }
+        if let Some(ec) = algorithm.ec_signer() {
+            return Ok(Self::Ec(EcdsaKeyPair::generate(ec)?));
+        }
+        if algorithm == Algorithm::Eddsa {
+            return Ok(Self::Ed(Ed25519KeyPair::generate()?));
+        }
+        Ok(Self::Composite(composite::SoftwareKey::generate()?))
+    }
+
+    fn from_bytes(algorithm: Algorithm, bytes: &[u8]) -> Result<Self> {
+        if let Some(pq) = algorithm.pq_signer() {
+            return Ok(Self::Pq(PqdsaKeyPair::from_pkcs8(pq, bytes)?));
+        }
+        if let Some(ec) = algorithm.ec_signer() {
+            return Ok(Self::Ec(EcdsaKeyPair::from_pkcs8(ec, bytes)?));
+        }
+        if algorithm == Algorithm::Eddsa {
+            return Ok(Self::Ed(Ed25519KeyPair::from_pkcs8(bytes)?));
+        }
+        Ok(Self::Composite(composite::SoftwareKey::from_bytes(bytes)?))
+    }
+
+    fn to_bytes(&self) -> Result<Vec<u8>> {
+        Ok(match self {
+            Self::Pq(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
+            Self::Ec(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
+            Self::Ed(key) => key.to_pkcs8v1()?.as_ref().to_vec(),
+            Self::Composite(key) => key.to_bytes(),
+        })
+    }
+
+    fn public_key(&self) -> Result<Vec<u8>> {
+        Ok(match self {
+            Self::Pq(key) => key.public_key().as_ref().to_vec(),
+            Self::Ec(key) => key.public_key().as_ref().to_vec(),
+            Self::Ed(key) => key.public_key().as_ref().to_vec(),
+            Self::Composite(key) => key.public_key()?,
+        })
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Pq(key) => {
+                let mut proof = vec![0; key.algorithm().signature_len()];
+                key.sign(message, &mut proof)?;
+                Ok(proof)
+            }
+            Self::Ec(key) => Ok(key.sign(&SystemRandom::new(), message)?.as_ref().to_vec()),
+            Self::Ed(key) => Ok(key.sign(message).as_ref().to_vec()),
+            Self::Composite(key) => key.sign(message),
+        }
+    }
 }
 
 impl ConnSign {
@@ -131,16 +272,18 @@ impl ConnSign {
     }
 
     pub fn new() -> Result<Self> {
-        Ok(Self {
-            backend: Backend::Software(PqdsaKeyPair::generate(&ML_DSA_44_SIGNING)?),
-            device: None,
-        })
+        Self::new_with_algorithm(Algorithm::default())
     }
 
     /// Generate a software ML-DSA-44-ES256 identity using the experimental COSE draft.
     pub fn new_composite() -> Result<Self> {
+        Self::new_with_algorithm(Algorithm::Mldsa44Es256)
+    }
+
+    /// Generate a software identity with the requested connection algorithm.
+    pub fn new_with_algorithm(algorithm: Algorithm) -> Result<Self> {
         Ok(Self {
-            backend: Backend::Composite(Box::new(composite::SoftwareKey::generate()?)),
+            backend: Backend::Software(algorithm, Box::new(SoftwareKey::generate(algorithm)?)),
             device: None,
         })
     }
@@ -193,29 +336,27 @@ impl ConnSign {
             .context(
                 "unsupported identity; re-enroll with axsh-keygen and replace trust entries",
             )?;
-        let backend = match tag {
-            0 => Backend::Software(PqdsaKeyPair::from_pkcs8(&ML_DSA_44_SIGNING, bytes)?),
-            composite::KEY_TAG => {
-                Backend::Composite(Box::new(composite::SoftwareKey::from_bytes(bytes)?))
+        let algorithm = tagged_algorithm(tag).context("unknown identity type")?;
+        let backend = if let Some((_, role, require_uv)) = token_policy(tag) {
+            let (public, id) = bytes
+                .split_at_checked(algorithm.public_len())
+                .context("truncated credential")?;
+            ensure!(
+                !id.is_empty() && id.len() <= 1024,
+                "invalid credential ID length"
+            );
+            Backend::Token {
+                algorithm,
+                role,
+                require_uv,
+                public: public.to_vec(),
+                credential: id.to_vec(),
             }
-            _ => {
-                let (algorithm, role, require_uv) =
-                    token_policy(tag).context("unknown identity type")?;
-                let (public, id) = bytes
-                    .split_at_checked(algorithm.public_len())
-                    .context("truncated credential")?;
-                ensure!(
-                    !id.is_empty() && id.len() <= 1024,
-                    "invalid credential ID length"
-                );
-                Backend::Token {
-                    algorithm,
-                    role,
-                    require_uv,
-                    public: public.to_vec(),
-                    credential: id.to_vec(),
-                }
-            }
+        } else {
+            Backend::Software(
+                algorithm,
+                Box::new(SoftwareKey::from_bytes(algorithm, bytes)?),
+            )
         };
         Ok(Self {
             backend,
@@ -225,7 +366,7 @@ impl ConnSign {
     /// Select a hardware device and check the identity before starting a session.
     pub fn for_role(mut self, role: Role, device: Option<String>) -> Result<Self> {
         match &self.backend {
-            Backend::Software(_) | Backend::Composite(_) => {
+            Backend::Software(..) => {
                 ensure!(device.is_none(), "--device requires a FIDO2 identity");
             }
             Backend::Token { role: expected, .. } => {
@@ -244,13 +385,9 @@ impl ConnSign {
         match &self.backend {
             #[cfg(test)]
             Backend::Simulated(..) => anyhow::bail!("test credential cannot be exported"),
-            Backend::Software(key) => {
-                bytes.push(0);
-                bytes.extend(key.to_pkcs8v1()?.as_ref());
-            }
-            Backend::Composite(key) => {
-                bytes.push(composite::KEY_TAG);
-                bytes.extend(key.to_bytes());
+            Backend::Software(algorithm, key) => {
+                bytes.push(algorithm.software_tag());
+                bytes.extend(key.to_bytes()?);
             }
             Backend::Token {
                 algorithm,
@@ -278,9 +415,8 @@ impl ConnSign {
         let (tag, key) = match &self.backend {
             #[cfg(test)]
             Backend::Simulated(role, key) => (role.tag(), key.public_key().as_ref()),
-            Backend::Software(key) => (0, key.public_key().as_ref()),
-            Backend::Composite(key) => {
-                return Ok([&[composite::KEY_TAG][..], &key.public_key()?].concat());
+            Backend::Software(algorithm, key) => {
+                return Ok([&[algorithm.software_tag()][..], &key.public_key()?].concat());
             }
             Backend::Token {
                 algorithm,
@@ -303,12 +439,7 @@ impl ConnSign {
                 ensure!(role == *expected, "wrong role");
                 simulate_assertion(key, role.rp(), u8::from(role == Role::Client), &challenge)
             }
-            Backend::Software(key) => {
-                let mut proof = vec![0; SIGNATURE_LEN];
-                key.sign(&challenge, &mut proof)?;
-                Ok(proof)
-            }
-            Backend::Composite(key) => key.sign(&challenge),
+            Backend::Software(_, key) => key.sign(&challenge),
             Backend::Token {
                 algorithm,
                 role: expected,
@@ -346,13 +477,12 @@ impl ConnVerify {
             return false;
         };
         let challenge = role.challenge(message);
-        if tag == composite::KEY_TAG {
-            return composite::verify(key, &challenge, proof).is_ok();
-        }
-        if tag == 0 {
-            return key.len() == PUBLIC_LEN
-                && proof.len() == SIGNATURE_LEN
-                && Algorithm::Mldsa44.verify(key, &challenge, proof);
+        if tag % 4 == 0 {
+            return tagged_algorithm(tag).is_some_and(|algorithm| {
+                key.len() == algorithm.public_len()
+                    && algorithm.valid_signature_len(proof.len())
+                    && algorithm.verify(key, &challenge, proof)
+            });
         }
         let Some((algorithm, expected_role, require_uv)) = token_policy(tag) else {
             return false;
@@ -396,10 +526,16 @@ fn simulate_assertion(
 mod tests {
     use super::*;
     #[test]
-    fn composite_token_identity_and_assertion() -> Result<()> {
-        let signer = composite::SoftwareKey::generate()?;
+    fn token_identities_and_assertions() -> Result<()> {
+        for algorithm in Algorithm::ALL {
+            exercise_token_assertions(algorithm)?;
+        }
+        Ok(())
+    }
+
+    fn exercise_token_assertions(algorithm: Algorithm) -> Result<()> {
+        let signer = SoftwareKey::generate(algorithm)?;
         let key = signer.public_key()?;
-        let algorithm = Algorithm::Mldsa44Es256;
         let msg = b"test transcript";
         let dir = tempfile::tempdir()?;
 

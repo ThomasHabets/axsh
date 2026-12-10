@@ -28,9 +28,18 @@ const GET_ASSERTION: u8 = 0x02;
 const PIN_REQUIRED: u8 = 0x36;
 const UNSUPPORTED_ALGORITHM: u8 = 0x26;
 fn cose_algorithm(algorithm: Algorithm) -> Value {
+    Value::NInt(
+        u64::try_from(-1 - algorithm.cose_id()).expect("COSE signature algorithm is negative"),
+    )
+}
+
+fn cose_key_shape(algorithm: Algorithm) -> (u64, Option<u64>) {
     match algorithm {
-        Algorithm::Mldsa44 => Value::NInt(47),      // -48
-        Algorithm::Mldsa44Es256 => Value::NInt(53), // Draft -54
+        Algorithm::Es256 => (2, Some(1)),
+        Algorithm::Es384 => (2, Some(2)),
+        Algorithm::Es512 => (2, Some(3)),
+        Algorithm::Eddsa => (1, Some(6)),
+        _ => (7, None),
     }
 }
 
@@ -352,20 +361,35 @@ fn parse_enrollment(
             .iter()
             .find_map(|(name, value)| (name == &key_id).then_some(value))
     };
+    let (key_type, curve) = cose_key_shape(algorithm);
     ensure!(
-        key_field(Value::UInt(1)) == Some(&Value::UInt(7))
-            && key_field(Value::UInt(3)) == Some(&cose_algorithm(algorithm)),
-        "expected {algorithm:?} AKP COSE key"
+        key_field(Value::UInt(1)) == Some(&Value::UInt(key_type))
+            && key_field(Value::UInt(3)) == Some(&cose_algorithm(algorithm))
+            && curve.is_none_or(|curve| key_field(Value::NInt(0)) == Some(&Value::UInt(curve))),
+        "unexpected COSE public key type, curve, or algorithm for {algorithm:?}"
     );
-    let public_key = key_field(Value::NInt(0))
-        .and_then(Value::as_bytes)
-        .context("missing authenticator public key")?;
+    let public_key = if key_type == 2 {
+        let coordinate_len = (algorithm.public_len() - 1) / 2;
+        let coordinate = |index| {
+            key_field(Value::NInt(index))
+                .and_then(Value::as_bytes)
+                .filter(|bytes| bytes.len() == coordinate_len)
+                .context("invalid COSE EC2 coordinate")
+        };
+        [&[4][..], coordinate(1)?, coordinate(2)?].concat()
+    } else {
+        let index = u64::from(key_type == 1);
+        key_field(Value::NInt(index))
+            .and_then(Value::as_bytes)
+            .context("missing authenticator public key")?
+            .to_vec()
+    };
     ensure!(
         public_key.len() == algorithm.public_len(),
         "invalid authenticator public key length for {algorithm:?}"
     );
     Ok(Enrollment {
-        public_key: public_key.to_vec(),
+        public_key,
         credential,
         require_uv,
     })
@@ -472,7 +496,6 @@ mod tests {
         hid::CTAPHID_CBOR,
     };
     use super::*;
-    use crate::identity::SIGNATURE_LEN;
 
     struct MockDevice {
         algorithm: Algorithm,
@@ -489,10 +512,8 @@ mod tests {
                 assert_eq!(trailing, []);
                 if expected == MAKE_CREDENTIAL {
                     let parameters = request.get_uint_key(4).unwrap().as_array().unwrap();
-                    let expected = match self.algorithm {
-                        Algorithm::Mldsa44 => Value::NInt(47),
-                        Algorithm::Mldsa44Es256 => Value::NInt(53),
-                    };
+                    let expected = [47, 53, 48, 49, 6, 34, 35, 7][self.algorithm as usize];
+                    let expected = Value::NInt(expected);
                     assert_eq!(text_field(&parameters[0], "alg"), Some(&expected));
                     assert!(request.get_uint_key(8).is_none());
                 } else {
@@ -510,14 +531,32 @@ mod tests {
         data.push(flags | FLAG_AT | FLAG_ED);
         data.extend([0; 20]);
         data.extend([0, 1, 9]);
-        data.extend(cbor::encode(&Value::Map(vec![
-            field(1, Value::UInt(7)),
+        let (key_type, curve) = cose_key_shape(algorithm);
+        let mut fields = vec![
+            field(1, Value::UInt(key_type)),
             field(3, cose_algorithm(algorithm)),
-            (
+        ];
+        if let Some(curve) = curve {
+            fields.push((Value::NInt(0), Value::UInt(curve)));
+        }
+        match key_type {
+            2 => {
+                let width = (algorithm.public_len() - 1) / 2;
+                fields.extend([
+                    (Value::NInt(1), Value::Bytes(vec![1; width])),
+                    (Value::NInt(2), Value::Bytes(vec![2; width])),
+                ]);
+            }
+            1 => fields.push((
+                Value::NInt(1),
+                Value::Bytes(vec![1; algorithm.public_len()]),
+            )),
+            _ => fields.push((
                 Value::NInt(0),
                 Value::Bytes(vec![0; algorithm.public_len()]),
-            ),
-        ])));
+            )),
+        }
+        data.extend(cbor::encode(&Value::Map(fields)));
         data.extend(cbor::encode(&map([(
             "credProtect",
             Value::UInt(protection),
@@ -527,17 +566,16 @@ mod tests {
 
     #[test]
     fn unattended_enrollment_and_assertion() -> Result<()> {
-        for algorithm in [Algorithm::Mldsa44, Algorithm::Mldsa44Es256] {
+        for algorithm in Algorithm::ALL {
             exercise_unattended(algorithm)?;
         }
         Ok(())
     }
 
     fn exercise_unattended(algorithm: Algorithm) -> Result<()> {
-        let len = match algorithm {
-            Algorithm::Mldsa44 => SIGNATURE_LEN,
-            Algorithm::Mldsa44Es256 => SIGNATURE_LEN + 70,
-        };
+        let len = (1..5000)
+            .find(|&len| algorithm.valid_signature_len(len))
+            .unwrap();
         let mut token = Token {
             device: MockDevice {
                 algorithm,
@@ -569,6 +607,15 @@ mod tests {
         let enrolled = token.enroll(Role::Server, algorithm)?;
         assert_eq!(enrolled.credential, [9]);
         assert!(!enrolled.require_uv);
+        assert_eq!(enrolled.public_key.len(), algorithm.public_len());
+        if cose_key_shape(algorithm).0 == 2 {
+            let width = (algorithm.public_len() - 1) / 2;
+            assert_eq!(
+                enrolled.public_key,
+                [&[4][..], &vec![1; width], &vec![2; width]].concat()
+            );
+        }
+
         let proof = token.assertion(
             Role::Server,
             algorithm,

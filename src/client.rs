@@ -318,21 +318,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn composite_identities_complete_handshake() -> anyhow::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("composite.key");
-        let client = ConnSign::new_composite()?;
-        client.write_to_file(&path)?;
-        let loaded = ConnSign::from_file(&path)?;
-        let public = client.public_key_bytes()?;
-        assert_eq!(loaded.public_key_bytes()?, public);
-        assert_eq!(
-            crate::parse_authorized_conn_key(&crate::format_authorized_conn_key(&public))?,
-            public
-        );
-        exchange(ConnSign::new_composite()?, loaded).await?;
-        exchange(ConnSign::new_composite()?, ConnSign::new()?).await?;
-        exchange(ConnSign::new()?, client).await?;
+    async fn software_algorithms_complete_handshake() -> anyhow::Result<()> {
+        for algorithm in crate::Algorithm::ALL {
+            let directory = tempfile::tempdir()?;
+            let path = directory.path().join("client.key");
+            let client = ConnSign::new_with_algorithm(algorithm)?;
+            client.write_to_file(&path)?;
+            let loaded = ConnSign::from_file(&path)?;
+            let public = client.public_key_bytes()?;
+            assert_eq!(loaded.public_key_bytes()?, public);
+            assert_eq!(
+                crate::parse_authorized_conn_key(&crate::format_authorized_conn_key(&public))?,
+                public
+            );
+            exchange(ConnSign::new_with_algorithm(algorithm)?, loaded).await?;
+            exchange(ConnSign::new()?, client).await?;
+        }
         Ok(())
     }
 
@@ -356,7 +357,8 @@ mod tests {
         )?
         .for_role(crate::Role::Server, device)?;
         anyhow::ensure!(
-            matches!(client.public_key_bytes()?[0], 1 | 3) && server.public_key_bytes()?[0] == 2,
+            matches!(client.public_key_bytes()?[0] % 4, 1 | 3)
+                && server.public_key_bytes()?[0] % 4 == 2,
             "expected hardware identities for client and server"
         );
         exchange(ConnSign::new()?, client).await?;

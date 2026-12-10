@@ -32,15 +32,26 @@ pub use server::ServerStream;
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
 pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
 pub const SHA256_DIGEST_LEN: usize = 32;
-const CONN_KEY_KINDS: [&str; 8] = [
-    "axsh-mldsa44-v1",
-    "axsh-fido2-client-mldsa44-v1",
-    "axsh-fido2-server-mldsa44-v1",
-    "axsh-fido2-client-uv-mldsa44-v1",
-    composite::KEY_KIND,
-    "axsh-fido2-client-mldsa44-es256-draft07",
-    "axsh-fido2-server-mldsa44-es256-draft07",
-    "axsh-fido2-client-uv-mldsa44-es256-draft07",
+macro_rules! key_kinds {
+    ($algorithm:literal, $version:literal) => {
+        [
+            concat!("axsh-", $algorithm, "-", $version),
+            concat!("axsh-fido2-client-", $algorithm, "-", $version),
+            concat!("axsh-fido2-server-", $algorithm, "-", $version),
+            concat!("axsh-fido2-client-uv-", $algorithm, "-", $version),
+        ]
+    };
+}
+
+const CONN_KEY_KINDS: [[&str; 4]; 8] = [
+    key_kinds!("mldsa44", "v1"),
+    key_kinds!("mldsa44-es256", "draft07"),
+    key_kinds!("mldsa65", "v1"),
+    key_kinds!("mldsa87", "v1"),
+    key_kinds!("es256", "v1"),
+    key_kinds!("es384", "v1"),
+    key_kinds!("es512", "v1"),
+    key_kinds!("eddsa", "v1"),
 ];
 
 /// Text label corresponding to the tag included in the identity fingerprint.
@@ -48,8 +59,11 @@ const CONN_KEY_KINDS: [&str; 8] = [
 pub fn conn_key_kind(public_key: &[u8]) -> &'static str {
     public_key
         .first()
-        .and_then(|tag| CONN_KEY_KINDS.get(usize::from(*tag)))
-        .copied()
+        .and_then(|tag| {
+            CONN_KEY_KINDS
+                .get(usize::from(tag / 4))
+                .map(|kinds| kinds[usize::from(tag % 4)])
+        })
         .unwrap_or("unknown")
 }
 
@@ -128,16 +142,16 @@ pub fn parse_authorized_conn_key(line: &str) -> Result<Vec<u8>> {
     let (kind, encoded) = line
         .split_once(' ')
         .ok_or_else(|| anyhow::anyhow!("missing key type or key data"))?;
-    if !CONN_KEY_KINDS.contains(&kind) {
+    if !CONN_KEY_KINDS.iter().flatten().any(|name| *name == kind) {
         bail!("unsupported key type {kind}; re-enroll with axsh-keygen");
     }
     let public = decode_base64(encoded)?;
     let actual_kind = conn_key_kind(&public);
-    let expected_len = if matches!(public.first(), Some(4..=7)) {
-        composite::PUBLIC_KEY_LEN
-    } else {
-        identity::PUBLIC_LEN
-    };
+    let algorithm = public
+        .first()
+        .and_then(|tag| identity::tagged_algorithm(*tag))
+        .ok_or_else(|| anyhow::anyhow!("unknown public identity tag"))?;
+    let expected_len = algorithm.public_len();
     if public.len() != 1 + expected_len || kind != actual_kind {
         bail!("invalid public identity length or mismatched key type");
     }

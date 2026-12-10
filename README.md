@@ -5,7 +5,8 @@ connections.
 
 <https://github.com/ThomasHabets/axsh>
 
-Servers and clients authenticate each handshake with ML-DSA-44. The identity
+Servers and clients authenticate each handshake with ML-DSA-44 by default.
+The identity
 can live in a software key file or on a FIDO2 authenticator. Each session
 uses fresh Ed25519 keys to sign payloads.
 
@@ -50,6 +51,25 @@ $ axsh-pubkey client.key > authorized_keys
 $ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
+
+### Select a signature algorithm
+
+Pass `--algorithm` to `axsh-keygen` for software or FIDO2 identities.
+FIDO2 enrollment requests the chosen algorithm from the authenticator.
+
+| Flag value | COSE ID | Algorithm |
+| --- | ---: | --- |
+| `mldsa44` (default) | -48 | ML-DSA-44 |
+| `mldsa65` | -49 | ML-DSA-65 |
+| `mldsa87` | -50 | ML-DSA-87 |
+| `es256` | -7 | ECDSA P-256 with SHA-256 |
+| `es384` | -35 | ECDSA P-384 with SHA-384 |
+| `es512` | -36 | ECDSA P-521 with SHA-512 |
+| `eddsa` (alias `ed25519`) | -8 | Ed25519 |
+| `mldsa44-es256` | -54 (draft) | Composite ML-DSA-44 and ECDSA P-256 |
+
+The four classical algorithms provide classical handshake authentication.
+Both peers must recognize the algorithm encoded in each trusted identity.
 
 ### Experimental composite software identities
 
@@ -147,7 +167,7 @@ That last line means `echo` ran successfully.
 
 ### Authentication (who is the other side?)
 
-Authentication depends on the long-term ML-DSA-44 key and the peer's
+Authentication depends on the long-term connection key and the peer's
 enrollment. A client enrolled as a hardware identity must present a signed
 FIDO user-presence flag. Use a token configured to enforce physical touch;
 axsh can check the signed flag but cannot inspect the token's button policy.

@@ -73,6 +73,28 @@ tags 1, 2, and 3 respectively. Their trust-file labels add the
 proofs prepend the usual authenticator data to the complete composite
 signature over `authenticatorData || challenge`.
 
+### Additional connection algorithms
+
+Each algorithm has four consecutive identity tags. The first tag denotes a
+software key. The next three denote FIDO2 client, FIDO2 server, and FIDO2
+client requiring UV. The corresponding key labels are
+`axsh-<algorithm>-v1` or `axsh-fido2-<policy>-<algorithm>-v1`, where
+`<policy>` is `client`, `server`, or `client-uv`.
+
+| First tag | Algorithm label | Public key bytes | Signature encoding |
+| ---: | --- | --- | --- |
+| 8 | `mldsa65` | 1952 raw bytes | 3309 raw bytes |
+| 12 | `mldsa87` | 2592 raw bytes | 4627 raw bytes |
+| 16 | `es256` | 65-byte uncompressed P-256 point | DER ECDSA |
+| 20 | `es384` | 97-byte uncompressed P-384 point | DER ECDSA |
+| 24 | `es512` | 133-byte uncompressed P-521 point | DER ECDSA |
+| 28 | `eddsa` | 32-byte Ed25519 key | 64 raw bytes |
+
+Software signs the handshake challenge. FIDO2 signs the authenticator data
+followed by that challenge and sends both the data and the signature.
+Verification selects the algorithm and presence policy from the pinned
+identity tag.
+
 ### Known-hosts path
 
 ```text

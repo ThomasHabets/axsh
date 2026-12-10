@@ -19,8 +19,6 @@ use crate::{
 
 const LABEL: &[u8] = b"COMPSIG-MLDSA44-ECDSA-P256-SHA256";
 const PREFIX: &[u8] = b"CompositeAlgorithmSignatures2025";
-pub(crate) const KEY_TAG: u8 = 4;
-pub(crate) const KEY_KIND: &str = "axsh-mldsa44-es256-draft07";
 pub(crate) const PUBLIC_KEY_LEN: usize = PUBLIC_LEN + 65;
 pub(crate) const SIGNATURE_LENGTHS: std::ops::RangeInclusive<usize> =
     SIGNATURE_LEN + 8..=SIGNATURE_LEN + 72;

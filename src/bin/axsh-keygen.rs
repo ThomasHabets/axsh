@@ -1,4 +1,4 @@
-//! Generate a long-term axsh ML-DSA-44 identity.
+//! Generate a long-term axsh connection identity.
 use axsh::{Algorithm, ConnSign, Role};
 use clap::Parser;
 
@@ -26,10 +26,8 @@ async fn main() -> anyhow::Result<()> {
     let key = if let Some(role) = args.role {
         anyhow::ensure!(!args.output.try_exists()?, "output already exists");
         ConnSign::enroll_with_algorithm(role, args.device, algorithm).await?
-    } else if algorithm == Algorithm::Mldsa44Es256 {
-        ConnSign::new_composite()?
     } else {
-        ConnSign::new()?
+        ConnSign::new_with_algorithm(algorithm)?
     };
     key.write_to_file(&args.output)?;
     println!("wrote {}", args.output.display());
