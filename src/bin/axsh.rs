@@ -10,7 +10,7 @@ use log::{debug, info};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use axsh::{
-    ClientStream, ConnSign, LogLevel, ServerHello, conn_key_kind, format_known_host,
+    ClientStreamBuilder, ConnSign, LogLevel, ServerHello, conn_key_kind, format_known_host,
     format_sha256_digest, format_sha256_fingerprint, init_logging, parse_known_host,
 };
 
@@ -226,26 +226,27 @@ async fn main() -> std::io::Result<()> {
             known_hosts.remove(&args.addr.to_ascii_lowercase())
         };
         let is_known_host = expected_server_key.is_some();
-        ClientStream::new_with_server_pubkey_lookup_timeout(
-            stream,
-            conn_sign,
-            move |_server_hello| Ok(expected_server_key),
-            move |server_hello: &ServerHello, server_public_key| {
-                debug!(
-                    "Verifying ServerPubkey {}",
-                    format_sha256_digest(&server_hello.conn_sign_public_key_sha256())
-                );
-                if is_known_host {
-                    // Already checked and in `known_hosts`.
-                    Ok(())
-                } else {
-                    confirm_and_add_known_host(&known_hosts_path, &addr, server_public_key)
-                }
-            },
-            args.handshake_timeout,
-        )
-    }
-    .await?;
+        ClientStreamBuilder::new()
+            .handshake_timeout(args.handshake_timeout)
+            .build(
+                stream,
+                conn_sign,
+                move |_server_hello| Ok(expected_server_key),
+                move |server_hello: &ServerHello, server_public_key| {
+                    debug!(
+                        "Verifying ServerPubkey {}",
+                        format_sha256_digest(&server_hello.conn_sign_public_key_sha256())
+                    );
+                    if is_known_host {
+                        // Already checked and in `known_hosts`.
+                        Ok(())
+                    } else {
+                        confirm_and_add_known_host(&known_hosts_path, &addr, server_public_key)
+                    }
+                },
+            )
+            .await?
+    };
     info!("Handshake successful");
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let mut stdin_open = true;
