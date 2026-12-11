@@ -40,7 +40,7 @@ impl ServerHello {
 
     /// Return the server's connection-unique identifier.
     #[must_use]
-    pub fn unique(&self) -> u64 {
+    pub(crate) fn unique(&self) -> u64 {
         self.unique
     }
 
@@ -52,7 +52,7 @@ impl ServerHello {
 
     /// Return the server's Ed25519 public key bytes.
     #[must_use]
-    pub fn packet_sign_public_key(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
+    pub(crate) fn packet_sign_public_key(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
         self.packet_sign_public_key
     }
 }
@@ -84,7 +84,7 @@ impl ClientHello {
 
     /// Return the client's fresh challenge value.
     #[must_use]
-    pub fn unique(&self) -> u64 {
+    pub(crate) fn unique(&self) -> u64 {
         self.unique
     }
 
@@ -96,7 +96,7 @@ impl ClientHello {
 
     /// Return the client's Ed25519 public key bytes.
     #[must_use]
-    pub fn packet_sign_public_key(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
+    pub(crate) fn packet_sign_public_key(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
         self.packet_sign_public_key
     }
 }

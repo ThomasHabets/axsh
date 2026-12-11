@@ -308,21 +308,12 @@ impl ConnSign {
         Self::new_with_algorithm(Algorithm::default())
     }
 
-    /// Generate a software ML-DSA-44-ES256 identity using the experimental COSE draft.
-    pub fn new_composite() -> Result<Self> {
-        Self::new_with_algorithm(Algorithm::Mldsa44Es256)
-    }
-
     /// Generate a software identity with the requested connection algorithm.
     pub fn new_with_algorithm(algorithm: Algorithm) -> Result<Self> {
         Ok(Self {
             backend: Backend::Software(algorithm, Box::new(SoftwareKey::generate(algorithm)?)),
             device: None,
         })
-    }
-
-    pub async fn enroll(role: Role, device: Option<String>) -> Result<Self> {
-        Self::enroll_with_algorithm(role, device, Algorithm::default()).await
     }
 
     /// Enroll a hardware identity with the requested signature algorithm.
