@@ -12,8 +12,9 @@ const PACKET_TYPE_SERVER_PUBKEY: u8 = 2;
 pub(crate) const PACKET_TYPE_CLIENT_HELLO: u8 = 3;
 const PACKET_TYPE_SERVER_COMPLETE: u8 = 4;
 const PACKET_TYPE_PAYLOAD: u8 = 5;
+const PACKET_TYPE_EOF: u8 = 6;
 const SERVER_HELLO_MAGIC: &[u8; 4] = b"AXSH";
-const SERVER_HELLO_VERSION: u8 = 0x01;
+const SERVER_HELLO_VERSION: u8 = 0x02;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServerHello {
@@ -146,6 +147,9 @@ pub enum Packet {
     ///
     /// Signed with the packet key.
     Payload(Vec<u8>),
+
+    /// Authenticated end of the sender's byte stream.
+    Eof,
 }
 
 impl Packet {
@@ -180,6 +184,7 @@ impl Packet {
             }
             Packet::ClientHello(_) => bail!("ClientHello requires a ConnSign signer"),
             Packet::Payload(_) => bail!("Payload requires a PacketSign signer"),
+            Packet::Eof => bail!("EOF requires a PacketSign signer"),
         }
     }
 
@@ -200,11 +205,12 @@ impl Packet {
         Ok([&[PACKET_TYPE_CLIENT_HELLO][..], &body, &proof].concat())
     }
 
-    /// Serialize a `Payload` with a `PacketSign` signer.
+    /// Serialize a payload or EOF with a `PacketSign` signer.
     pub fn serialize_packet_signed(&self, signer: &PacketSign) -> Result<Vec<u8>> {
         match self {
             Packet::Payload(data) => serialize_packet_signed(PACKET_TYPE_PAYLOAD, data, signer),
-            _ => bail!("only Payload uses PacketSign packet signing"),
+            Packet::Eof => serialize_packet_signed(PACKET_TYPE_EOF, &[], signer),
+            _ => bail!("expected Payload or EOF for packet signing"),
         }
     }
 
@@ -242,7 +248,20 @@ impl Packet {
             }
             PACKET_TYPE_PAYLOAD => {
                 let verifier = packet_verifier.ok_or_else(|| anyhow!("missing packet verifier"))?;
-                Ok(Packet::Payload(verify_packet_signed(rest, verifier)?))
+                Ok(Packet::Payload(verify_packet_signed(
+                    packet_type,
+                    rest,
+                    verifier,
+                )?))
+            }
+            PACKET_TYPE_EOF => {
+                ensure!(
+                    rest.len() == crate::ED25519_SIGNATURE_LEN,
+                    "invalid EOF length"
+                );
+                let verifier = packet_verifier.ok_or_else(|| anyhow!("missing packet verifier"))?;
+                verify_packet_signed(packet_type, rest, verifier)?;
+                Ok(Packet::Eof)
             }
             other => bail!("unknown packet type {other}"),
         }
@@ -274,7 +293,7 @@ impl Packet {
 
 /// Sign a payload packet body and prefix the packet type byte.
 fn serialize_packet_signed(packet_type: u8, body: &[u8], signer: &PacketSign) -> Result<Vec<u8>> {
-    let signed = signer.sign(body)?;
+    let signed = signer.sign(packet_type, body)?;
     let mut out = Vec::with_capacity(1 + signed.len());
     out.push(packet_type);
     out.extend(signed);
@@ -283,9 +302,13 @@ fn serialize_packet_signed(packet_type: u8, body: &[u8], signer: &PacketSign) ->
 
 /// Verify a payload wire body and return owned message bytes for further
 /// parsing.
-fn verify_packet_signed(data: &[u8], verifier: &mut PacketVerify) -> Result<Vec<u8>> {
+fn verify_packet_signed(
+    packet_type: u8,
+    data: &[u8],
+    verifier: &mut PacketVerify,
+) -> Result<Vec<u8>> {
     verifier
-        .verify(data)
+        .verify(packet_type, data)
         .map(std::borrow::Cow::into_owned)
         .ok_or_else(|| anyhow!("packet signature verification failed"))
 }
@@ -428,7 +451,7 @@ mod tests {
         body: &[u8],
     ) {
         assert_eq!(encoded[0], packet_type);
-        let verified = verifier.verify(&encoded[1..]).unwrap();
+        let verified = verifier.verify(packet_type, &encoded[1..]).unwrap();
         assert_eq!(verified.as_ref(), body);
     }
 
@@ -436,8 +459,11 @@ mod tests {
     fn packetsign() -> Result<()> {
         let msg = b"hello, world";
         let signer = PacketSign::new()?;
-        let signed = signer.sign(msg)?;
-        signer.verifier().verify(&signed).unwrap();
+        let signed = signer.sign(PACKET_TYPE_PAYLOAD, msg)?;
+        signer
+            .verifier()
+            .verify(PACKET_TYPE_PAYLOAD, &signed)
+            .unwrap();
         Ok(())
     }
 
@@ -570,6 +596,28 @@ mod tests {
         encoded[1] = b'B';
         let err = Packet::deserialize(&encoded, None, None, None).unwrap_err();
         assert!(err.to_string().contains("server hello magic"));
+        encoded[1] = b'A';
+        encoded[5] = 1;
+        let err = Packet::deserialize(&encoded, None, None, None).unwrap_err();
+        assert!(err.to_string().contains("unsupported server hello version"));
+        Ok(())
+    }
+
+    #[test]
+    fn eof_authenticates_type_and_position() -> Result<()> {
+        let signer = PacketSign::new()?;
+        let mut verifier = signer.verifier();
+        let keepalive = Packet::Payload(vec![]).serialize_packet_signed(&signer)?;
+        let eof = Packet::Eof.serialize_packet_signed(&signer)?;
+        let mut relabeled = keepalive.clone();
+        relabeled[0] = PACKET_TYPE_EOF;
+        assert!(Packet::deserialize(&relabeled, None, None, Some(&mut verifier)).is_err());
+        assert!(Packet::deserialize(&eof, None, None, Some(&mut verifier)).is_err());
+        Packet::deserialize(&keepalive, None, None, Some(&mut verifier))?;
+        assert_eq!(
+            Packet::deserialize(&eof, None, None, Some(&mut verifier))?,
+            Packet::Eof,
+        );
         Ok(())
     }
 
@@ -647,7 +695,7 @@ mod tests {
         assert!(
             packet_sign
                 .verifier()
-                .verify(&[0; ED25519_SIGNATURE_LEN - 1])
+                .verify(PACKET_TYPE_PAYLOAD, &[0; ED25519_SIGNATURE_LEN - 1])
                 .is_none()
         );
 

@@ -32,7 +32,7 @@ There are two handshake paths:
 The full client `ConnSign` public key is never sent on the wire. The server
 learns it from `authorized_keys`.
 
-### Version 1 connection proofs
+### Connection proofs
 
 The public identity is a one-byte tag (0 software, 1 FIDO client, 2 FIDO server,
 3 FIDO client requiring UV) followed by the raw public key. In the case of
@@ -179,6 +179,19 @@ client                                                  server
   |   verify proof before recording a new host key        |
   |                                                       |
 ```
+
+## Signed stream records
+
+A record is a one-byte type, a 64-byte Ed25519 signature, and a body.
+The signature covers the implicit big-endian 64-bit counter, the type byte,
+and the body, in that order. Each direction starts at counter zero and
+increments the counter for every authenticated record.
+
+Type 5 carries payload bytes. An empty type 5 body is a keepalive. Type 6
+has an empty body and ends the sender's stream. The sender flushes pending
+payload before EOF and sends no further records in that direction. The
+opposite direction can continue sending records until it sends its own EOF.
+A transport close before a verified EOF is an unexpected end of stream.
 
 ### Why the server nonce is not in `ClientHello`
 

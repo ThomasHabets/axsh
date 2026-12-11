@@ -176,6 +176,7 @@ async fn handle_connection(
         log::info!("executing command from client: {command}");
         run_command_line(&mut write, &command).await?;
     }
+    write.shutdown().await?;
     log::info!("client disconnected");
     Ok(())
 }

@@ -275,13 +275,11 @@ async fn main() -> std::io::Result<()> {
                     } else {
                         stdin_open = false;
                         client.shutdown().await?;
-                        client.flush().await?;
                 }
             }
         }
     }
     client.shutdown().await?;
-    client.flush().await?;
     // Direwolf seems to need a bit of time before exiting, or it won't send a
     // `DISC`.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;

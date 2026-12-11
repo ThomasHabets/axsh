@@ -97,13 +97,15 @@ async fn exercise_shells() -> Result<()> {
         // Keep the first shell open while the second connects and runs a command.
         clients.push(client);
     }
-    daemon.kill().await?;
-    for mut client in clients {
+    for client in &mut clients {
         drop(client.stdin.take());
+    }
+    for mut client in clients {
         ensure!(
             client.wait().await?.success(),
             "client failed at disconnect"
         );
     }
+    daemon.kill().await?;
     Ok(())
 }

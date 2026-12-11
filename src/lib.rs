@@ -204,9 +204,10 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; SHA256_DIGEST_LEN] {
 
 /// Prefix the implicit payload packet counter to bytes for signing.
 #[must_use]
-fn packet_signature_input(counter: u64, data: &[u8]) -> Vec<u8> {
-    let mut input = Vec::with_capacity(std::mem::size_of::<u64>() + data.len());
+fn packet_signature_input(counter: u64, packet_type: u8, data: &[u8]) -> Vec<u8> {
+    let mut input = Vec::with_capacity(std::mem::size_of::<u64>() + 1 + data.len());
     input.extend(counter.to_be_bytes());
+    input.push(packet_type);
     input.extend(data);
     input
 }
@@ -237,9 +238,9 @@ impl PacketSign {
     }
 
     /// Sign bytes with the next implicit payload counter and prepend the Ed25519 signature.
-    pub fn sign(&self, data: &[u8]) -> Result<Vec<u8>> {
+    pub fn sign(&self, packet_type: u8, data: &[u8]) -> Result<Vec<u8>> {
         let counter = self.sign_counter.get();
-        let input = packet_signature_input(counter, data);
+        let input = packet_signature_input(counter, packet_type, data);
         let mut sig = self.key_pair.sign(&input).as_ref().to_vec();
         assert_eq!(sig.len(), ED25519_SIGNATURE_LEN);
         sig.extend(data);
@@ -272,7 +273,11 @@ impl PacketVerify {
     }
 
     /// Verify signed bytes with the stored Ed25519 public key and the next implicit counter.
-    pub fn verify<'a>(&mut self, data: &'a [u8]) -> Option<std::borrow::Cow<'a, [u8]>> {
+    pub fn verify<'a>(
+        &mut self,
+        packet_type: u8,
+        data: &'a [u8],
+    ) -> Option<std::borrow::Cow<'a, [u8]>> {
         if data.len() < ED25519_SIGNATURE_LEN {
             return None;
         }
@@ -284,7 +289,7 @@ impl PacketVerify {
         }
         let (sig, msg) = data.split_at(ED25519_SIGNATURE_LEN);
         let counter = self.verify_counter;
-        let input = packet_signature_input(counter, msg);
+        let input = packet_signature_input(counter, packet_type, msg);
         let public_key = UnparsedPublicKey::new(&ED25519, self.public_key);
         public_key
             .verify(&input, sig.as_ref())

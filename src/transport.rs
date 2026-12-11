@@ -22,6 +22,9 @@ pub(crate) struct PayloadStream<T> {
     read_offset: usize,
     write_buffer: Vec<u8>,
     write_offset: usize,
+    read_eof: bool,
+    write_closing: bool,
+    eof_queued: bool,
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
@@ -40,6 +43,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
             read_offset: 0,
             write_buffer: Vec::new(),
             write_offset: 0,
+            read_eof: false,
+            write_closing: false,
+            eof_queued: false,
         }
     }
 
@@ -53,7 +59,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 {
+        if buf.remaining() == 0 || self.read_eof {
             return Poll::Ready(Ok(()));
         }
 
@@ -77,10 +83,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        ready!(self.poll_drain_write_buffer(cx))?;
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        self.check_write_open()?;
+        ready!(self.poll_drain_write_buffer(cx))?;
 
         let buf = &buf[..buf.len().min(MAX_PAYLOAD)];
         let packet = Packet::Payload(buf.to_vec());
@@ -101,8 +108,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<std::io::Result<()>> {
-        ready!(self.poll_drain_write_buffer(cx))?;
-        Pin::new(&mut self.stream).poll_shutdown(cx)
+        self.write_closing = true;
+        if !self.eof_queued {
+            ready!(self.poll_drain_write_buffer(cx))?;
+            let wire = Packet::Eof
+                .serialize_packet_signed(&self.packet_sign)
+                .map_err(std::io::Error::other)?;
+            self.write_buffer = hdlc::encode(&wire);
+            self.eof_queued = true;
+        }
+        self.poll_flush_payload(cx)
     }
 
     fn poll_fill_read_buffer(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<bool>> {
@@ -112,12 +127,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
                     .poll_read_frame(cx, Pin::new(&mut self.stream))
             )?;
             let Some(frame) = frame else {
-                return Poll::Ready(Ok(false));
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "transport closed before authenticated EOF",
+                )));
             };
             let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
             let packet = Packet::deserialize(&wire, None, None, Some(&mut self.peer_packet_verify))
                 .map_err(std::io::Error::other)?;
             match packet {
+                Packet::Eof => {
+                    self.read_eof = true;
+                    return Poll::Ready(Ok(false));
+                }
                 Packet::Payload(data) => {
                     if data.is_empty() {
                         debug!("axsh: Received keepalive (0 byte data)");
@@ -130,7 +152,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
                 }
                 other => {
                     return Poll::Ready(Err(std::io::Error::other(format!(
-                        "expected Payload, got {other:?}"
+                        "expected Payload or EOF, got {other:?}"
                     ))));
                 }
             }
@@ -158,6 +180,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
     }
 
     fn poll_queue_keepalive(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.check_write_open()?;
         ready!(self.poll_drain_write_buffer(cx))?;
         let packet = Packet::Payload(vec![]);
         let wire = packet
@@ -166,5 +189,80 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         self.write_buffer = hdlc::encode(&wire);
         self.write_offset = 0;
         Poll::Ready(Ok(()))
+    }
+
+    fn check_write_open(&self) -> std::io::Result<()> {
+        if self.write_closing {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::poll_fn;
+
+    #[tokio::test]
+    async fn shutdown_preserves_queued_payload_and_the_reverse_direction() -> anyhow::Result<()> {
+        let (a, b) = tokio::io::duplex(8);
+        let a_sign = PacketSign::new()?;
+        let b_sign = PacketSign::new()?;
+        let a_verify = a_sign.verifier();
+        let b_verify = b_sign.verifier();
+        let mut a = PayloadStream::new(a, a_sign, b_verify);
+        let mut b = PayloadStream::new(b, b_sign, a_verify);
+        poll_fn(|cx| a.poll_write_payload(cx, b"final payload")).await?;
+        let (sent, received) = tokio::join!(poll_fn(|cx| a.poll_shutdown_payload(cx)), async {
+            let mut bytes = [0; 32];
+            let mut buf = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| b.poll_read_payload(cx, &mut buf)).await?;
+            assert_eq!(buf.filled(), b"final payload");
+            buf.clear();
+            for _ in 0..2 {
+                poll_fn(|cx| b.poll_read_payload(cx, &mut buf)).await?;
+                assert_eq!(buf.filled(), []);
+            }
+            Ok::<_, std::io::Error>(())
+        });
+        sent?;
+        received?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            poll_fn(|cx| a.poll_shutdown_payload(cx)),
+        )
+        .await??;
+        assert_eq!(
+            a.keepalive().await.unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+        b.keepalive().await?;
+        let (sent, received) = tokio::join!(poll_fn(|cx| b.poll_shutdown_payload(cx)), async {
+            let mut bytes = [0; 1];
+            let mut buf = ReadBuf::new(&mut bytes);
+            poll_fn(|cx| a.poll_read_payload(cx, &mut buf)).await?;
+            assert_eq!(buf.filled(), []);
+            Ok::<_, std::io::Error>(())
+        });
+        sent?;
+        received?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bare_transport_close_is_unexpected_eof() -> anyhow::Result<()> {
+        let (stream, peer) = tokio::io::duplex(8);
+        let sign = PacketSign::new()?;
+        let verify = sign.verifier();
+        let mut stream = PayloadStream::new(stream, sign, verify);
+        drop(peer);
+        let mut bytes = [0; 1];
+        let mut buf = ReadBuf::new(&mut bytes);
+        let error = poll_fn(|cx| stream.poll_read_payload(cx, &mut buf))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        Ok(())
     }
 }
