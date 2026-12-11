@@ -21,6 +21,13 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
+skip = [
+    # These are actually all the fault of chrono, meaning stderrlog. See the
+    # advisory above.
+    { crate = "syn", reason = "too many are on syn 2 for this to be useful" },
+    { crate = "windows-sys", reason = "bumps all the time" },
+    { crate = "windows-link", reason = "bumps all the time" },
+]
 
 [sources]
 unknown-registry = "deny"
