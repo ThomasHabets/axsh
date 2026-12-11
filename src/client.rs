@@ -9,13 +9,34 @@ use crate::{
     format_sha256_digest, hdlc, random_u64, sha256_bytes, transport::PayloadStream,
 };
 
-/// Wrap an async byte stream with the client handshake and payload packet transport.
-pub struct ClientStream<T> {
-    server_hello: ServerHello,
-    transport: PayloadStream<T>,
+/// Builder for [`ClientStream`].
+pub struct ClientStreamBuilder {
+    handshake_timeout: std::time::Duration,
 }
 
-impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
+impl Default for ClientStreamBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientStreamBuilder {
+    /// Create new builder. This is how you create a [`ClientStream`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            handshake_timeout: crate::DEFAULT_HANDSHAKE_TIMEOUT,
+        }
+    }
+
+    /// Set handshake timeout manually. Default is
+    /// [`crate::DEFAULT_HANDSHAKE_TIMEOUT`].
+    #[must_use]
+    pub fn handshake_timeout(mut self, t: std::time::Duration) -> Self {
+        self.handshake_timeout = t;
+        self
+    }
+
     /// Complete the client handshake over `stream` after looking up or requesting the server public key.
     ///
     /// # Arguments
@@ -45,28 +66,39 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
     ///
     /// This callback doesn't need to check that the key returned by
     /// `lookup_server_pubkey` is actually the one used.
-    pub async fn new_with_server_pubkey_lookup<Lookup, AcceptCheck>(
+    ///
+    /// Cancel safe, because if cancelled, the underlying stream is dropped too.
+    pub async fn build<T, Lookup, AcceptCheck>(
+        &self,
         stream: T,
         conn_sign: ConnSign,
         lookup_server_pubkey: Lookup,
         accept_server_pubkey: AcceptCheck,
-    ) -> std::io::Result<Self>
+    ) -> std::io::Result<ClientStream<T>>
     where
+        T: AsyncRead + AsyncWrite + Unpin,
         Lookup: FnOnce(&ServerHello) -> std::io::Result<Option<Vec<u8>>>,
         AcceptCheck: FnOnce(&ServerHello, &[u8]) -> std::io::Result<()>,
     {
-        Self::new_with_server_pubkey_lookup_timeout(
+        ClientStream::new_with_server_pubkey_lookup_timeout(
             stream,
             conn_sign,
             lookup_server_pubkey,
             accept_server_pubkey,
-            crate::DEFAULT_HANDSHAKE_TIMEOUT,
+            self.handshake_timeout,
         )
         .await
     }
+}
 
-    #[allow(clippy::too_many_lines)]
-    pub async fn new_with_server_pubkey_lookup_timeout<Lookup, AcceptCheck>(
+/// Wrap an async byte stream with the client handshake and payload packet transport.
+pub struct ClientStream<T> {
+    server_hello: ServerHello,
+    transport: PayloadStream<T>,
+}
+
+impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
+    async fn new_with_server_pubkey_lookup_timeout<Lookup, AcceptCheck>(
         stream: T,
         conn_sign: ConnSign,
         lookup_server_pubkey: Lookup,
@@ -239,6 +271,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
     }
 
     /// Queue an empty payload packet as a keepalive.
+    ///
+    /// Cancellation safe. Either keepalive is queued or it's not.
     pub async fn keepalive(&mut self) -> Result<(), std::io::Error> {
         self.transport.keepalive().await
     }
@@ -274,7 +308,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ClientStream<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::ClientStream;
+    use super::ClientStreamBuilder;
     use crate::{ConnSign, ServerStreamBuilder, sha256_bytes};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -399,20 +433,21 @@ mod tests {
             Ok::<(), std::io::Error>(())
         });
 
-        let mut client = ClientStream::new_with_server_pubkey_lookup(
-            client_stream,
-            client_conn_sign,
-            |_| Ok(None),
-            |_server_hello, key| {
-                if key != expected_server_key {
-                    return Err(std::io::Error::other(
-                        "server ConnSign key does not match known-hosts entry",
-                    ));
-                }
-                Ok(())
-            },
-        )
-        .await?;
+        let mut client = ClientStreamBuilder::new()
+            .build(
+                client_stream,
+                client_conn_sign,
+                |_| Ok(None),
+                |_server_hello, key| {
+                    if key != expected_server_key {
+                        return Err(std::io::Error::other(
+                            "server ConnSign key does not match known-hosts entry",
+                        ));
+                    }
+                    Ok(())
+                },
+            )
+            .await?;
 
         let mut received = vec![0u8; b"server payload one".len()];
         client.read_exact(&mut received).await?;
@@ -446,19 +481,20 @@ mod tests {
                 .map(|_| ())
         });
 
-        let Err(err) = ClientStream::new_with_server_pubkey_lookup(
-            client_stream,
-            client_conn_sign,
-            |_| Ok(None),
-            |server_hello, key| {
-                assert_eq!(
-                    server_hello.conn_sign_public_key_sha256(),
-                    crate::sha256_bytes(key)
-                );
-                Err(std::io::Error::other("ServerHello digest mismatched"))
-            },
-        )
-        .await
+        let Err(err) = ClientStreamBuilder::new()
+            .build(
+                client_stream,
+                client_conn_sign,
+                |_| Ok(None),
+                |server_hello, key| {
+                    assert_eq!(
+                        server_hello.conn_sign_public_key_sha256(),
+                        crate::sha256_bytes(key)
+                    );
+                    Err(std::io::Error::other("ServerHello digest mismatched"))
+                },
+            )
+            .await
         else {
             panic!("client accepted unexpected server key")
         };
@@ -476,14 +512,15 @@ mod tests {
         let client_conn_sign = ConnSign::new().map_err(std::io::Error::other)?;
         let (_server_stream, client_stream) = tokio::io::duplex(4096);
 
-        let result = ClientStream::new_with_server_pubkey_lookup_timeout(
-            client_stream,
-            client_conn_sign,
-            |_server_hello| Ok(None),
-            |_server_hello, _key| Ok(()),
-            Duration::from_millis(1),
-        )
-        .await;
+        let result = ClientStreamBuilder::new()
+            .handshake_timeout(Duration::from_millis(1))
+            .build(
+                client_stream,
+                client_conn_sign,
+                |_server_hello| Ok(None),
+                |_server_hello, _key| Ok(()),
+            )
+            .await;
         let Err(err) = result else {
             panic!("client handshake unexpectedly completed")
         };
@@ -527,17 +564,18 @@ mod tests {
                 .map(|_| ())
         });
 
-        let _client = ClientStream::new_with_server_pubkey_lookup(
-            client_stream,
-            client_conn_sign,
-            |_server_hello| Ok(None),
-            move |_server_hello, server_pubkey| {
-                *seen_server_key_for_client.lock().expect("poisoned mutex") =
-                    Some(server_pubkey.to_vec());
-                Ok(())
-            },
-        )
-        .await?;
+        let _client = ClientStreamBuilder::new()
+            .build(
+                client_stream,
+                client_conn_sign,
+                |_server_hello| Ok(None),
+                move |_server_hello, server_pubkey| {
+                    *seen_server_key_for_client.lock().expect("poisoned mutex") =
+                        Some(server_pubkey.to_vec());
+                    Ok(())
+                },
+            )
+            .await?;
 
         assert_eq!(
             seen_server_key.lock().expect("poisoned mutex").as_deref(),
