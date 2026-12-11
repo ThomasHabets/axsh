@@ -10,7 +10,7 @@ use log::{debug, info};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use axsh::{
-    CONN_AUTHORIZED_KEY_KIND, ClientStream, ConnSign, LogLevel, ServerHello, format_known_host,
+    ClientStream, ConnSign, LogLevel, ServerHello, conn_key_kind, format_known_host,
     format_sha256_digest, format_sha256_fingerprint, init_logging, parse_known_host,
 };
 
@@ -52,9 +52,9 @@ struct Args {
     #[arg(long = "handshake-timeout", default_value = axsh::DEFAULT_HANDSHAKE_TIMEOUT_STR, value_parser = axsh::parse_duration)]
     handshake_timeout: std::time::Duration,
 
-    /// Post Quantum insecure.
+    /// FIDO2 hidraw device path for a hardware identity.
     #[arg(long)]
-    quantum_insecure: bool,
+    device: Option<String>,
 }
 
 /// Load known-hosts entries from file.
@@ -147,6 +147,7 @@ fn confirm_and_add_known_host(
     public_key: &[u8],
 ) -> std::io::Result<()> {
     let fingerprint = format_sha256_fingerprint(public_key);
+    let kind = conn_key_kind(public_key);
     let mut stderr = std::io::stderr().lock();
     std::io::Write::write_all(
         &mut stderr,
@@ -154,7 +155,7 @@ fn confirm_and_add_known_host(
     )?;
     std::io::Write::write_all(
         &mut stderr,
-        format!("{CONN_AUTHORIZED_KEY_KIND} key fingerprint is {fingerprint}.\n").as_bytes(),
+        format!("{kind} key fingerprint is {fingerprint}.\n").as_bytes(),
     )?;
     std::io::Write::write_all(
         &mut stderr,
@@ -174,10 +175,8 @@ fn confirm_and_add_known_host(
     append_known_host(path, host, public_key)?;
     std::io::Write::write_all(
         &mut stderr,
-        format!(
-            "Warning: Permanently added '{host}' ({CONN_AUTHORIZED_KEY_KIND}) to the list of known hosts.\n"
-        )
-        .as_bytes(),
+        format!("Warning: Permanently added '{host}' ({kind}) to the list of known hosts.\n")
+            .as_bytes(),
     )?;
     std::io::Write::flush(&mut stderr)?;
     Ok(())
@@ -217,9 +216,9 @@ async fn main() -> std::io::Result<()> {
     info!("Handshaking…");
     let mut client = {
         let addr = args.addr.clone();
-        let conn_sign = ConnSign::builder()
-            .quantum_insecure(args.quantum_insecure)
-            .from_file(&args.key_path)
+        let conn_sign = ConnSign::from_file(&args.key_path)
+            .map_err(std::io::Error::other)?
+            .for_role(axsh::Role::Client, args.device)
             .map_err(std::io::Error::other)?;
         let known_hosts = load_known_hosts(&args.known_hosts_path)?;
         let known_hosts_path = args.known_hosts_path.clone();
@@ -290,6 +289,12 @@ async fn main() -> std::io::Result<()> {
 mod tests {
     use super::*;
 
+    fn sample_key(value: u8) -> Vec<u8> {
+        let mut key = vec![value; 1313];
+        key[0] = 0;
+        key
+    }
+
     fn unique_test_path(name: &str) -> std::path::PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -305,15 +310,15 @@ mod tests {
             &path,
             format!(
                 "# comment\n\n{}\n{}\n",
-                format_known_host("host1:12345", b"foo"),
-                format_known_host("host2:12345", b"bar"),
+                format_known_host("host1:12345", &sample_key(1)),
+                format_known_host("host2:12345", &sample_key(2)),
             ),
         )
         .expect("failed to write known_hosts");
 
         let hosts = load_known_hosts(&path).expect("failed to load known_hosts");
-        assert_eq!(hosts.get("host1:12345"), Some(&b"foo".to_vec()));
-        assert_eq!(hosts.get("host2:12345"), Some(&b"bar".to_vec()));
+        assert_eq!(hosts.get("host1:12345"), Some(&sample_key(1)));
+        assert_eq!(hosts.get("host2:12345"), Some(&sample_key(2)));
 
         std::fs::remove_file(path).expect("failed to remove known_hosts");
     }
@@ -325,8 +330,8 @@ mod tests {
             &path,
             format!(
                 "{}\n{}\n",
-                format_known_host("host1:12345", b"foo"),
-                format_known_host("HOST1:12345", b"bar"),
+                format_known_host("host1:12345", &sample_key(1)),
+                format_known_host("HOST1:12345", &sample_key(2)),
             ),
         )
         .expect("failed to write known_hosts");
@@ -347,18 +352,21 @@ mod tests {
     #[test]
     fn append_known_host_writes_one_line() {
         let path = unique_test_path("known-hosts-append");
-        append_known_host(&path, "host1:12345", b"foo").expect("failed to append known host");
-        append_known_host(&path, "host2:12345", b"bar").expect("failed to append known host");
+        append_known_host(&path, "host1:12345", &sample_key(1))
+            .expect("failed to append known host");
+        append_known_host(&path, "host2:12345", &sample_key(2))
+            .expect("failed to append known host");
 
-        append_known_host(&path, "Host1:12345", b"foo").expect("failed to confirm existing key");
-        assert!(append_known_host(&path, "HOST1:12345", b"bar").is_err());
+        append_known_host(&path, "Host1:12345", &sample_key(1))
+            .expect("failed to confirm existing key");
+        assert!(append_known_host(&path, "HOST1:12345", &sample_key(2)).is_err());
         let contents = std::fs::read_to_string(&path).expect("failed to read known_hosts");
         assert_eq!(
             contents,
             format!(
                 "{}\n{}\n",
-                format_known_host("host1:12345", b"foo"),
-                format_known_host("host2:12345", b"bar"),
+                format_known_host("host1:12345", &sample_key(1)),
+                format_known_host("host2:12345", &sample_key(2)),
             )
         );
 

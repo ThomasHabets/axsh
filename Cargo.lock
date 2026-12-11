@@ -127,6 +127,7 @@ dependencies = [
  "agw",
  "anyhow",
  "aws-lc-rs",
+ "aws-lc-sys",
  "clap",
  "futures-util",
  "log",

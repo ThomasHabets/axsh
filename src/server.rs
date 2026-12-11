@@ -82,9 +82,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
             let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
             match Packet::peek_type(&wire).map_err(std::io::Error::other)? {
                 PACKET_TYPE_REQUEST_SERVER_PUBKEY => {
-                    let packet =
-                        Packet::deserialize(&wire, None, None, None, conn_sign.quantum_insecure)
-                            .map_err(std::io::Error::other)?;
+                    let packet = Packet::deserialize(&wire, None, None, None)
+                        .map_err(std::io::Error::other)?;
                     let Packet::RequestServerPubkey = packet else {
                         unreachable!("packet type and parsed packet disagreed")
                     };
@@ -96,8 +95,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
                     stream.flush().await?;
                 }
                 PACKET_TYPE_CLIENT_HELLO => {
-                    let peeked = Packet::peek_client_hello(&wire, conn_sign.quantum_insecure)
-                        .map_err(std::io::Error::other)?;
+                    let peeked = Packet::peek_client_hello(&wire).map_err(std::io::Error::other)?;
                     let Some(client_conn_sign_public_key) =
                         authorized_keys.get(&peeked.conn_sign_public_key_sha256())
                     else {
@@ -106,13 +104,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
                         ));
                     };
                     let client_conn_verify =
-                        conn_sign.peer_verifier(client_conn_sign_public_key.as_slice());
+                        crate::ConnVerify::new(client_conn_sign_public_key.clone());
                     let packet = Packet::deserialize(
                         &wire,
-                        Some(unique),
+                        Some(&server_hello_wire),
                         Some(&client_conn_verify),
                         None,
-                        conn_sign.quantum_insecure,
                     )
                     .map_err(std::io::Error::other)?;
                     let Packet::ClientHello(client_hello) = packet else {
@@ -142,7 +139,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
         transcript.extend(&client_hello_wire);
         let packet = Packet::ServerComplete(ServerComplete::new(
             conn_sign
-                .sign_detached(&transcript)
+                .prove(crate::Role::Server, &transcript)
+                .await
                 .map_err(std::io::Error::other)?,
         ));
         let wire = packet.serialize_unsigned().map_err(std::io::Error::other)?;

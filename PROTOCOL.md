@@ -29,6 +29,78 @@ There are two handshake paths:
 The full client `ConnSign` public key is never sent on the wire. The server
 learns it from `authorized_keys`.
 
+### Version 1 connection proofs
+
+The public identity is a one-byte tag (0 software, 1 FIDO client, 2 FIDO server,
+3 FIDO client requiring UV) followed by a 1312-byte raw ML-DSA-44 public key.
+Fingerprints and lookup digests cover both. Trust-file labels are
+`axsh-mldsa44-v1`, `axsh-fido2-client-mldsa44-v1`,
+`axsh-fido2-server-mldsa44-v1`, and `axsh-fido2-client-uv-mldsa44-v1`,
+respectively.  Each peer verifies the proof format selected by the trusted
+identity.
+
+ClientHello contains the packet type, the fixed 72-byte unsigned client
+body, then the proof. ServerComplete contains the packet type and proof.
+The challenge is SHA-256 of ASCII `axsh handshake v1`, one NUL byte, the
+role byte (1 client, 2 server), then the transcript indicated below.
+Raw packets include the type byte and exclude HDLC framing.
+
+Software proof is a 2420-byte pure ML-DSA-44 signature on the challenge.  FIDO
+proof is the 37-byte authenticator data followed by the signature on
+`authenticatorData || challenge`. No assertion extensions are requested.  Verify
+the RP hash for `client.axsh.invalid` or `server.axsh.invalid` according to
+role. Client assertions must set UP; tag 3 additionally requires signed UV (flag
+0x04) and is enrolled with credProtect level 3. Server assertions may clear UP.
+The role is part of both the transcript challenge and the pinned hardware
+identity. Ephemeral payload keys and their counters work as before.
+
+### Experimental composite proofs
+
+Each draft composite algorithm has four consecutive identity tags for
+software, FIDO2 client, FIDO2 server, and FIDO2 client requiring UV.
+
+| First tag | Algorithm label | Draft COSE ID |
+| ---: | --- | ---: |
+| 4 | `mldsa44-es256` | -54 |
+| 32 | `mldsa65-es256` | -55 |
+| 36 | `mldsa65-es384` | -56 |
+| 40 | `mldsa87-es384` | -57 |
+| 44 | `mldsa44-ed25519` | -58 |
+
+Trust-file labels use the algorithm and policy naming below with
+the suffix `-draft07`. Each public key concatenates the raw ML-DSA key
+with the uncompressed ECDSA point or raw Ed25519 key. The identity
+digest covers the tag and both component keys.
+
+Use JOSE/COSE composite signatures draft revision 07 with an empty
+application context. Software signs the axsh challenge. FIDO2 signs
+the authenticator data followed by the challenge and prepends the same
+authenticator data to the proof. The composite signature concatenates
+the raw ML-DSA signature with the DER ECDSA or raw Ed25519 signature.
+Both components must verify.
+
+### Additional connection algorithms
+
+Each algorithm has four consecutive identity tags. The first tag denotes a
+software key. The next three denote FIDO2 client, FIDO2 server, and FIDO2
+client requiring UV. The corresponding key labels are
+`axsh-<algorithm>-v1` or `axsh-fido2-<policy>-<algorithm>-v1`, where
+`<policy>` is `client`, `server`, or `client-uv`.
+
+| First tag | Algorithm label | Public key bytes | Signature encoding |
+| ---: | --- | --- | --- |
+| 8 | `mldsa65` | 1952 raw bytes | 3309 raw bytes |
+| 12 | `mldsa87` | 2592 raw bytes | 4627 raw bytes |
+| 16 | `es256` | 65-byte uncompressed P-256 point | DER ECDSA |
+| 20 | `es384` | 97-byte uncompressed P-384 point | DER ECDSA |
+| 24 | `es512` | 133-byte uncompressed P-521 point | DER ECDSA |
+| 28 | `eddsa` | 32-byte Ed25519 key | 64 raw bytes |
+
+Software signs the handshake challenge. FIDO2 signs the authenticator data
+followed by that challenge and sends both the data and the signature.
+Verification selects the algorithm and presence policy from the pinned
+identity tag.
+
 ### Known-hosts path
 
 ```text
@@ -47,7 +119,7 @@ client                                                  server
   |                                                       |
   |-- ClientHello --------------------------------------->|
   |   signed by client ConnSign over:                     |
-  |     server_unique || client_hello_body                |
+  |     raw ServerHello || client_hello_body              |
   |   wire body fields:                                   |
   |     client_unique                                     |
   |     sha256(client ConnSign pubkey)                    |
@@ -57,9 +129,10 @@ client                                                  server
   |      sha256(client pubkey from authorized_keys)       |
   |        == advertised digest                           |
   |      ConnSign signature verifies over                 |
-  |        server_unique || client_hello_body             |
+  |        raw ServerHello || client_hello_body             |
   |                                                       |
   |<-- ServerComplete ------------------------------------|
+  |   verify proof before recording a new host key        |
   |    unsigned packet carrying detached ConnSign sig     |
   |    signature covers:                                  |
   |      raw ServerHello bytes || raw ClientHello bytes   |
@@ -95,10 +168,10 @@ client                                                  server
   |    client checks:                                     |
   |      sha256(received pubkey) == digest from           |
   |        ServerHello                                    |
-  |      user / known_hosts policy accepts the key        |
   |                                                       |
   |-- ClientHello --------------------------------------->|
   |<-- ServerComplete ------------------------------------|
+  |   verify proof before recording a new host key        |
   |                                                       |
 ```
 
