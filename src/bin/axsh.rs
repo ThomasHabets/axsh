@@ -220,9 +220,11 @@ async fn main() -> std::io::Result<()> {
             .map_err(std::io::Error::other)?
             .for_role(axsh::Role::Client, args.device)
             .map_err(std::io::Error::other)?;
-        let known_hosts = load_known_hosts(&args.known_hosts_path)?;
         let known_hosts_path = args.known_hosts_path.clone();
-        let expected_server_key = known_hosts.get(&args.addr.to_ascii_lowercase()).cloned();
+        let expected_server_key = {
+            let mut known_hosts = load_known_hosts(&args.known_hosts_path)?;
+            known_hosts.remove(&args.addr.to_ascii_lowercase())
+        };
         let is_known_host = expected_server_key.is_some();
         ClientStream::new_with_server_pubkey_lookup_timeout(
             stream,
