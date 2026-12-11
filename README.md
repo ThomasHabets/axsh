@@ -5,10 +5,9 @@ connections.
 
 <https://github.com/ThomasHabets/axsh>
 
-Servers and clients authenticate each handshake with ML-DSA-44 by default.
-The identity
-can live in a software key file or on a FIDO2 authenticator. Each session
-uses fresh Ed25519 keys to sign payloads.
+Servers and clients authenticate each handshake with ML-DSA-44 by default.  The
+identity can live in a software key file or on a FIDO2 authenticator. Each
+session uses fresh Ed25519 keys to sign payloads.
 
 ## Compliance
 
@@ -20,13 +19,13 @@ And yet they cannot impersonate either side.
 
 ## Performance
 
-Handshakes add about 5050 bytes in total. The bulk of this is the ML-DSA
-signature, one each for end of the connection. This means that the handshake
-takes 30-40 seconds at 1200bps. This is as good as it gets while remaining
-quantum resistant.
+Handshakes add about 5050 bytes in total, with default algorithms. The bulk of
+this is the ML-DSA signature, one each for end of the connection. This means
+that the handshake takes 30-40 seconds at 1200bps. This is as good as it gets
+while remaining quantum resistant.
 
-The per packet overhead is an ed25519 signature, 64 bytes. At 1200bps this is
-0.42 seconds of airtime.
+After the handshake, per packet overhead is an ed25519 signature, 64 bytes. At
+1200bps this is 0.42 seconds of airtime.
 
 At 9600bps this should be 4 seconds and 53ms, respectively. We really should get
 off of this 1200bsp standard. But it's just so cheap and easy to stick an
@@ -35,12 +34,13 @@ Of course nothing precludes running something faster and yet not G3RUH through
 that hardware.
 
 While we could choose to skip quantum resistance, and get the handshake down to
-maybe under a second, what's the fun in that? Or more seriously, that added
-complexity is probably better spent on a better modem instead.
+maybe under a second, what's the fun in that?
 
 ## Usage
 
 ### Generate keys
+
+#### Software keys
 
 ```shell
 $ axsh-keygen server.key
@@ -51,6 +51,27 @@ $ axsh-pubkey client.key > authorized_keys
 $ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
+
+#### Hardware (FIDO2) keys
+
+If you have a key with ML-DSA-44 support (e.g. RS-Key with the PQC firmware),
+you can run the below:
+
+```shell
+$ axsh-keygen --fido2 --role server server.key
+[…]
+$ axsh-keygen --fido2 --role client client.key
+[…]
+$ axsh-pubkey client.key > authorized_keys
+$ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
+SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
+```
+
+If you don't have ML-DSA-44 support, you can forego quantum resistance with a
+Yubikey 5 or newer (it needs FIDO2 support), and generate the type of key that
+your hardware supports.
+
+To get a list of supported algorithms with your key, run `axsh-keygen --list`.
 
 ### Select a signature algorithm
 
@@ -81,58 +102,13 @@ Generate an ML-DSA-44 plus ECDSA P-256 identity with
 `axsh-keygen --algorithm mldsa44-es256 composite.key`. Use the usual
 `axsh-pubkey`, trust files, and `-k` option. Both peers need a version of
 axsh that supports the composite identity. Either side can still use an
-existing ML-DSA-44 identity.
+existing ML-DSA-44 identity for proving its identity, they don't have to use the
+same algorithm.
 
 The composite signature follows
 [draft-ietf-jose-pq-composite-sigs-07](https://datatracker.ietf.org/doc/html/draft-ietf-jose-pq-composite-sigs-07),
 which proposes COSE IDs `-54` through `-58`. axsh uses these algorithms
 inside its existing handshake packet format.
-
-### FIDO2 hardware identities (Linux)
-
-Hardware keys use standard CTAP2 over hidraw. Give the operating account
-access to the FIDO HID interface. PIN entry needs a controlling terminal
-and the system's `stty` command.
-
-Use either command in place of the corresponding software key generation:
-
-```sh
-axsh-keygen --fido2 --role client client.key
-axsh-keygen --fido2 --role server server.key
-```
-
-For a FIDO2 authenticator that implements a draft composite algorithm,
-select it with `--algorithm`. Enrollment requests its COSE ID and
-axsh verifies both signature components.
-
-List the algorithms advertised by a device with
-`axsh-keygen --list`, or select one with
-`axsh-keygen --list --device /dev/hidrawN`. The listing shows signed COSE
-IDs and the corresponding `--algorithm` names where axsh recognizes them.
-
-With multiple authenticators, pass `--device /dev/hidrawN` at enrollment and
-to the client or daemon using the credential. Use `axsh-pubkey` and `-k` as
-above. The file holds a public key and credential handle; keep it with the
-matching token. For a client, enter the authenticator's existing PIN to
-require PIN verification and touch at login. Press Enter to enroll a
-touch-only client. For touch-only clients and unattended servers, axsh first
-tries provisioning without a PIN. If the key requires one, axsh prompts for
-a provisioning PIN and retries once. This retry does not change login policy.
-The enrollment check exercises the selected policy immediately. To upgrade an
-existing touch-only identity, enroll a new credential and replace its
-authorized key entry.
-A server token must support signing with user presence disabled.
-
-**Migration:** upgrade both peers, create new identities under new filenames,
-replace authorized key entries, and verify the new host fingerprints before
-updating known hosts. Protocol v1 rejects previous hybrid identities.
-
-To exercise one physical token with both role credentials, run:
-
-```sh
-AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
-  AXSH_TEST_DEVICE=/dev/hidrawN cargo test physical_fido2_when_configured -- --nocapture
-```
 
 ### Run server
 
@@ -218,3 +194,11 @@ $ axsh -k client.key -s M0QQQ-1 localhost:12345
 
 This code depends on aws-lc-sys, which in turn is written in C. It should be
 possible to replace it with the ml-dsa, sha2, and ed25519 crates.
+
+## Key testing
+
+To exercise one physical token with both role credentials, run:
+
+```sh
+AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
+  AXSH_TEST_DEVICE=/dev/hidrawN cargo test physical_fido2_when_configured -- --nocapture
