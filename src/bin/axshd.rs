@@ -158,11 +158,11 @@ async fn handle_connection(
     authorized_keys_path: &std::path::Path,
     handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
-    let authorized_keys = Arc::new(load_authorized_keys(authorized_keys_path)?);
+    let authorized_keys = load_authorized_keys(authorized_keys_path)?;
     let mut stream = ServerStream::new_with_handshake_timeout(
         stream,
         conn_sign.as_ref(),
-        authorized_keys.as_ref(),
+        &authorized_keys,
         handshake_timeout,
     )
     .await?;
