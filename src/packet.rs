@@ -208,8 +208,8 @@ impl Packet {
     /// Serialize a payload or EOF with a `PacketSign` signer.
     pub fn serialize_packet_signed(&self, signer: &PacketSign) -> Result<Vec<u8>> {
         match self {
-            Packet::Payload(data) => serialize_packet_signed(PACKET_TYPE_PAYLOAD, data, signer),
-            Packet::Eof => serialize_packet_signed(PACKET_TYPE_EOF, &[], signer),
+            Packet::Payload(data) => Ok(serialize_packet_signed(PACKET_TYPE_PAYLOAD, data, signer)),
+            Packet::Eof => Ok(serialize_packet_signed(PACKET_TYPE_EOF, &[], signer)),
             _ => bail!("expected Payload or EOF for packet signing"),
         }
     }
@@ -292,12 +292,12 @@ impl Packet {
 }
 
 /// Sign a payload packet body and prefix the packet type byte.
-fn serialize_packet_signed(packet_type: u8, body: &[u8], signer: &PacketSign) -> Result<Vec<u8>> {
-    let signed = signer.sign(packet_type, body)?;
+fn serialize_packet_signed(packet_type: u8, body: &[u8], signer: &PacketSign) -> Vec<u8> {
+    let signed = signer.sign(packet_type, body);
     let mut out = Vec::with_capacity(1 + signed.len());
     out.push(packet_type);
     out.extend(signed);
-    Ok(out)
+    out
 }
 
 /// Verify a payload wire body and return owned message bytes for further
@@ -459,7 +459,7 @@ mod tests {
     fn packetsign() -> Result<()> {
         let msg = b"hello, world";
         let signer = PacketSign::new()?;
-        let signed = signer.sign(PACKET_TYPE_PAYLOAD, msg)?;
+        let signed = signer.sign(PACKET_TYPE_PAYLOAD, msg);
         signer
             .verifier()
             .verify(PACKET_TYPE_PAYLOAD, &signed)

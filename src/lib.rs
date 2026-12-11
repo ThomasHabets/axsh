@@ -77,7 +77,7 @@ pub fn conn_key_kind(public_key: &[u8]) -> &'static str {
 /// computer can't hold the connection open until they can break the
 /// `PacketSign` key.
 // TODO: Add ability of client to send keepalives.
-pub const MAX_CONNECTION_IDLE: std::time::Duration = std::time::Duration::from_hours(1);
+const MAX_CONNECTION_IDLE: std::time::Duration = std::time::Duration::from_hours(1);
 
 /// Default maximum time allowed for a client/server handshake to complete.
 ///
@@ -213,7 +213,7 @@ fn packet_signature_input(counter: u64, packet_type: u8, data: &[u8]) -> Vec<u8>
     input
 }
 
-pub struct PacketSign {
+pub(crate) struct PacketSign {
     key_pair: Ed25519KeyPair,
     sign_counter: Cell<u64>,
 }
@@ -239,24 +239,25 @@ impl PacketSign {
     }
 
     /// Sign bytes with the next implicit payload counter and prepend the Ed25519 signature.
-    pub fn sign(&self, packet_type: u8, data: &[u8]) -> Result<Vec<u8>> {
+    pub fn sign(&self, packet_type: u8, data: &[u8]) -> Vec<u8> {
         let counter = self.sign_counter.get();
         let input = packet_signature_input(counter, packet_type, data);
         let mut sig = self.key_pair.sign(&input).as_ref().to_vec();
         assert_eq!(sig.len(), ED25519_SIGNATURE_LEN);
         sig.extend(data);
         self.sign_counter.set(counter + 1);
-        Ok(sig)
+        sig
     }
 
     /// Create a public-only verifier from this signer's public key.
     #[must_use]
+    #[cfg(test)]
     pub fn verifier(&self) -> PacketVerify {
         PacketVerify::new(self.public_key_bytes())
     }
 }
 
-pub struct PacketVerify {
+pub(crate) struct PacketVerify {
     last_success: std::time::Instant,
     public_key: [u8; ED25519_PUBLIC_KEY_LEN],
     verify_counter: u64,
