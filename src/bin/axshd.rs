@@ -155,9 +155,10 @@ async fn run_command_line<W: tokio::io::AsyncWrite + Unpin>(
 async fn handle_connection(
     stream: impl AsyncReadWrite,
     conn_sign: Arc<ConnSign>,
-    authorized_keys: Arc<HashMap<[u8; SHA256_DIGEST_LEN], Vec<u8>>>,
+    authorized_keys_path: &std::path::Path,
     handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
+    let authorized_keys = Arc::new(load_authorized_keys(authorized_keys_path)?);
     let mut stream = ServerStream::new_with_handshake_timeout(
         stream,
         conn_sign.as_ref(),
@@ -197,7 +198,6 @@ async fn main() -> anyhow::Result<()> {
             .for_role(axsh::Role::Server, args.device)
             .map_err(std::io::Error::other)?,
     );
-    let authorized_keys = Arc::new(load_authorized_keys(&args.authorized_keys_path)?);
 
     if let Some(agw_addr) = args.agw_addr {
         let Some(my_addr) = args.listen else {
@@ -218,9 +218,9 @@ async fn main() -> anyhow::Result<()> {
                     let addr = stream.dst().clone();
                     info!("Got connection from {addr}");
                     let conn_sign = Arc::clone(&conn_sign);
-                    let authorized_keys = Arc::clone(&authorized_keys);
+                    let authorized_keys_path = args.authorized_keys_path.clone();
                     sessions.push(async move {
-                        if let Err(e) = handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await {
+                        if let Err(e) = handle_connection(stream, conn_sign, &authorized_keys_path, handshake_timeout).await {
                             log::error!("connection {addr} error: {e}");
                         }
                     });
@@ -237,11 +237,11 @@ async fn main() -> anyhow::Result<()> {
     loop {
         let (stream, addr) = listener.accept().await?;
         let conn_sign = Arc::clone(&conn_sign);
-        let authorized_keys = Arc::clone(&authorized_keys);
 
+        let authorized_keys_path = args.authorized_keys_path.clone();
         tokio::spawn(async move {
             if let Err(e) =
-                handle_connection(stream, conn_sign, authorized_keys, handshake_timeout).await
+                handle_connection(stream, conn_sign, &authorized_keys_path, handshake_timeout).await
             {
                 log::error!("connection {addr} error: {e}");
             }
