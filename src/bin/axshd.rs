@@ -18,8 +18,8 @@ use tokio::{
 };
 
 use axsh::{
-    ConnSign, LogLevel, SHA256_DIGEST_LEN, ServerStream, init_logging, parse_authorized_conn_key,
-    sha256_bytes,
+    ConnSign, LogLevel, SHA256_DIGEST_LEN, ServerStreamBuilder, init_logging,
+    parse_authorized_conn_key, sha256_bytes,
 };
 
 /// axsh secure shell server.
@@ -159,13 +159,10 @@ async fn handle_connection(
     handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     let authorized_keys = load_authorized_keys(authorized_keys_path)?;
-    let mut stream = ServerStream::new_with_handshake_timeout(
-        stream,
-        conn_sign.as_ref(),
-        &authorized_keys,
-        handshake_timeout,
-    )
-    .await?;
+    let mut stream = ServerStreamBuilder::new()
+        .handshake_timeout(handshake_timeout)
+        .build(stream, conn_sign.as_ref(), &authorized_keys)
+        .await?;
     if false {
         stream.keepalive().await?;
     }

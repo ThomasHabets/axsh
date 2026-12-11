@@ -238,11 +238,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ClientStream<T> {
         &self.server_hello
     }
 
-    /// Return the underlying stream.
-    pub fn into_inner(self) -> T {
-        self.transport.into_inner()
-    }
-
     /// Queue an empty payload packet as a keepalive.
     pub async fn keepalive(&mut self) -> Result<(), std::io::Error> {
         self.transport.keepalive().await
@@ -280,7 +275,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ClientStream<T> {
 #[cfg(test)]
 mod tests {
     use super::ClientStream;
-    use crate::{ConnSign, ServerStream, sha256_bytes};
+    use crate::{ConnSign, ServerStreamBuilder, sha256_bytes};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -381,8 +376,9 @@ mod tests {
             .map_err(std::io::Error::other)?;
 
         let server = tokio::spawn(async move {
-            let mut server =
-                ServerStream::new(server_stream, &server_conn_sign, &authorized_keys).await?;
+            let mut server = ServerStreamBuilder::new()
+                .build(server_stream, &server_conn_sign, &authorized_keys)
+                .await?;
             assert_eq!(
                 server.client_hello().conn_sign_public_key_sha256(),
                 sha256_bytes(&expected_client_key)
@@ -444,7 +440,8 @@ mod tests {
         let (server_stream, client_stream) = tokio::io::duplex(4096);
 
         let server = tokio::spawn(async move {
-            ServerStream::new(server_stream, &server_conn_sign, &authorized_keys)
+            ServerStreamBuilder::new()
+                .build(server_stream, &server_conn_sign, &authorized_keys)
                 .await
                 .map(|_| ())
         });
@@ -500,13 +497,10 @@ mod tests {
         let authorized_keys = HashMap::new();
         let (server_stream, _client_stream) = tokio::io::duplex(4096);
 
-        let result = ServerStream::new_with_handshake_timeout(
-            server_stream,
-            &server_conn_sign,
-            &authorized_keys,
-            Duration::from_millis(1),
-        )
-        .await;
+        let result = ServerStreamBuilder::new()
+            .handshake_timeout(Duration::from_millis(1))
+            .build(server_stream, &server_conn_sign, &authorized_keys)
+            .await;
         let Err(err) = result else {
             panic!("server handshake unexpectedly completed")
         };
@@ -527,7 +521,8 @@ mod tests {
         let seen_server_key_for_client = Arc::clone(&seen_server_key);
 
         let server = tokio::spawn(async move {
-            ServerStream::new(server_stream, &server_conn_sign, &authorized_keys)
+            ServerStreamBuilder::new()
+                .build(server_stream, &server_conn_sign, &authorized_keys)
                 .await
                 .map(|_| ())
         });

@@ -10,6 +10,9 @@ use crate::{Packet, PacketSign, PacketVerify, hdlc};
 const MAX_PAYLOAD: usize = (hdlc::MAX_FRAME_SIZE - 2) / 2 - 2 - 1 - crate::ED25519_SIGNATURE_LEN;
 
 /// Wrap an async byte stream with signed payload packet transport.
+///
+/// This is a client/server agnostic underlying transport of [`ClientStream`]
+/// and [`ServerStream`].
 pub(crate) struct PayloadStream<T> {
     stream: T,
     packet_sign: PacketSign,
@@ -38,11 +41,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
             write_buffer: Vec::new(),
             write_offset: 0,
         }
-    }
-
-    /// Return the underlying stream.
-    pub(crate) fn into_inner(self) -> T {
-        self.stream
     }
 
     /// Queue an empty payload packet as a keepalive.
