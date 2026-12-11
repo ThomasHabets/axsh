@@ -13,6 +13,54 @@ use crate::{
     transport::PayloadStream,
 };
 
+/// Builder for [`ServerStream`].
+pub struct ServerStreamBuilder {
+    handshake_timeout: std::time::Duration,
+}
+
+impl Default for ServerStreamBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ServerStreamBuilder {
+    /// Create new builder. This is how you create a [`ServerStream`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            handshake_timeout: crate::DEFAULT_HANDSHAKE_TIMEOUT,
+        }
+    }
+
+    /// Set handshake timeout manually. Default is
+    /// [`crate::DEFAULT_HANDSHAKE_TIMEOUT`].
+    #[must_use]
+    pub fn handshake_timeout(mut self, t: std::time::Duration) -> Self {
+        self.handshake_timeout = t;
+        self
+    }
+
+    /// Build the [`ServerStream`] from an underlying stream, and perform the
+    /// handshake.
+    ///
+    /// Cancel safe, because if cancelled, the underlying stream is dropped too.
+    pub async fn build<T: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        stream: T,
+        conn_sign: &ConnSign,
+        authorized_keys: &HashMap<[u8; SHA256_DIGEST_LEN], Vec<u8>>,
+    ) -> std::io::Result<ServerStream<T>> {
+        ServerStream::new_with_handshake_timeout(
+            stream,
+            conn_sign,
+            authorized_keys,
+            self.handshake_timeout,
+        )
+        .await
+    }
+}
+
 /// Wrap an async byte stream with the server handshake and payload packet transport.
 pub struct ServerStream<T> {
     client_hello: ClientHello,
@@ -20,23 +68,19 @@ pub struct ServerStream<T> {
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
-    /// Complete the server handshake over `stream`.
-    pub async fn new(
-        stream: T,
-        conn_sign: &ConnSign,
-        authorized_keys: &HashMap<[u8; SHA256_DIGEST_LEN], Vec<u8>>,
-    ) -> std::io::Result<Self> {
-        Self::new_with_handshake_timeout(
-            stream,
-            conn_sign,
-            authorized_keys,
-            crate::DEFAULT_HANDSHAKE_TIMEOUT,
-        )
-        .await
+    /// Create builder for [`ServerStream`].
+    ///
+    /// Due to type annotations, it may be easier to call
+    /// [`ServerStreamBuilder::new`] directly.
+    #[must_use]
+    pub fn builder() -> ServerStreamBuilder {
+        ServerStreamBuilder::new()
     }
 
     /// Complete the server handshake over `stream` with a caller-provided timeout.
-    pub async fn new_with_handshake_timeout(
+    ///
+    /// Cancel safe, because if cancelled, the underlying stream is dropped too.
+    async fn new_with_handshake_timeout(
         stream: T,
         conn_sign: &ConnSign,
         authorized_keys: &HashMap<[u8; SHA256_DIGEST_LEN], Vec<u8>>,
@@ -50,6 +94,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
         .map_err(|_| crate::handshake_timeout_error(handshake_timeout))?
     }
 
+    /// Cancel safe, because if cancelled, the underlying stream is dropped too.
     async fn new_inner(
         mut stream: T,
         conn_sign: &ConnSign,
@@ -103,6 +148,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
                             "client ConnSign key is not authorized",
                         ));
                     };
+                    // We could avoid this clone by moving the key out of
+                    // authorized_keys. But it would require a mutable hashmap
+                    // be passed in, and it'll only be single digit kB per
+                    // connection anyway.
                     let client_conn_verify =
                         crate::ConnVerify::new(client_conn_sign_public_key.clone());
                     let packet = Packet::deserialize(
@@ -161,12 +210,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
         &self.client_hello
     }
 
-    /// Return the underlying stream.
-    pub fn into_inner(self) -> T {
-        self.transport.into_inner()
-    }
-
     /// Queue an empty payload packet as a keepalive.
+    ///
+    /// Cancellation safe. If cancelled, keepalive is either sent or isn't.
     pub async fn keepalive(&mut self) -> Result<(), std::io::Error> {
         self.transport.keepalive().await
     }
