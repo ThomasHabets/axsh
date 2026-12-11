@@ -58,7 +58,7 @@ impl ServerHello {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ServerPubkey(pub(crate) Vec<u8>);
+pub(crate) struct ServerPubkey(pub(crate) Vec<u8>);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ClientHello {
@@ -102,7 +102,7 @@ impl ClientHello {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ServerComplete {
+pub(crate) struct ServerComplete {
     signature: Vec<u8>,
 }
 
@@ -121,7 +121,7 @@ impl ServerComplete {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Packet {
+pub(crate) enum Packet {
     /// Server gives parameters, but unsigned.
     ServerHello(ServerHello),
 

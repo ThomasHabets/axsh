@@ -27,7 +27,8 @@ mod transport;
 pub use base64::{decode_base64, encode_base64};
 pub use client::{ClientStream, ClientStreamBuilder};
 pub use fido2::fido2_algorithms;
-pub use packet::{ClientHello, Packet, ServerComplete, ServerHello, ServerPubkey};
+pub use packet::{ClientHello, ServerHello};
+use packet::{Packet, ServerComplete, ServerPubkey};
 pub use server::{ServerStream, ServerStreamBuilder};
 
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
