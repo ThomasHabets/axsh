@@ -16,6 +16,7 @@ const PACKET_TYPE_EOF: u8 = 6;
 const SERVER_HELLO_MAGIC: &[u8; 4] = b"AXSH";
 const SERVER_HELLO_VERSION: u8 = 0x02;
 
+/// The message sent by the server, with its keys and such.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServerHello {
     unique: u64,
@@ -60,8 +61,9 @@ impl ServerHello {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ServerPubkey(pub(crate) Vec<u8>);
 
+/// The message sent by the client, with its keys and such.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ClientHello {
+pub(crate) struct ClientHello {
     unique: u64,
     conn_sign_public_key_sha256: [u8; SHA256_DIGEST_LEN],
     packet_sign_public_key: [u8; ED25519_PUBLIC_KEY_LEN],

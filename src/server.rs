@@ -63,6 +63,8 @@ impl ServerStreamBuilder {
 
 /// Wrap an async byte stream with the server handshake and payload packet transport.
 pub struct ServerStream<T> {
+    // Currently only used by tests.
+    #[allow(unused)]
     client_hello: ClientHello,
     transport: PayloadStream<T>,
 }
@@ -206,7 +208,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
     }
 
     /// Return the negotiated client hello.
-    pub fn client_hello(&self) -> &ClientHello {
+    #[cfg(test)]
+    pub(crate) fn client_hello(&self) -> &ClientHello {
         &self.client_hello
     }
 
