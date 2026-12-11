@@ -26,7 +26,7 @@ pub struct ServerHello {
 impl ServerHello {
     /// Create a server hello with a connection-unique identifier, a server key digest, and a packet key.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         unique: u64,
         conn_sign_public_key_sha256: [u8; SHA256_DIGEST_LEN],
         packet_sign_public_key: [u8; ED25519_PUBLIC_KEY_LEN],
@@ -70,7 +70,7 @@ pub struct ClientHello {
 impl ClientHello {
     /// Create a client hello with a client challenge, a client key digest, and a packet key.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         unique: u64,
         conn_sign_public_key_sha256: [u8; SHA256_DIGEST_LEN],
         packet_sign_public_key: [u8; ED25519_PUBLIC_KEY_LEN],

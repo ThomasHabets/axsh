@@ -114,6 +114,7 @@ pub fn decode(frame: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Read a single HDLC frame from a blocking byte stream.
+#[cfg(test)]
 pub fn read_frame<R: std::io::Read>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
     let mut frame = Vec::new();
     let mut in_frame = false;

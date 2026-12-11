@@ -53,7 +53,7 @@ impl Algorithm {
 
     /// Signed COSE algorithm ID. The composite ID follows draft revision 07.
     #[must_use]
-    pub fn cose_id(self) -> i64 {
+    pub(crate) fn cose_id(self) -> i64 {
         match self {
             Self::Mldsa44 => -48,
             Self::Mldsa44Es256 => -54,
@@ -461,10 +461,10 @@ impl ConnSign {
         };
         Ok([&[tag], key].concat())
     }
-    pub fn verifier(&self) -> Result<ConnVerify> {
+    pub(crate) fn verifier(&self) -> Result<ConnVerify> {
         Ok(ConnVerify::new(self.public_key_bytes()?))
     }
-    pub async fn prove(&self, role: Role, message: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) async fn prove(&self, role: Role, message: &[u8]) -> Result<Vec<u8>> {
         let challenge = role.challenge(message);
         match &self.backend {
             #[cfg(test)]
@@ -498,7 +498,7 @@ impl ConnSign {
     }
 }
 
-pub struct ConnVerify(Vec<u8>);
+pub(crate) struct ConnVerify(Vec<u8>);
 impl ConnVerify {
     #[must_use]
     pub fn new(key: Vec<u8>) -> Self {

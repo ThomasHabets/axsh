@@ -19,12 +19,13 @@ mod client;
 mod composite;
 mod fido2;
 mod identity;
-pub use identity::{Algorithm, ConnSign, ConnVerify, Role};
-pub mod hdlc;
+use identity::ConnVerify;
+pub use identity::{Algorithm, ConnSign, Role};
+mod hdlc;
 mod packet;
 mod server;
 mod transport;
-pub use base64::{decode_base64, encode_base64};
+use base64::{decode_base64, encode_base64};
 pub use client::{ClientStream, ClientStreamBuilder};
 pub use fido2::fido2_algorithms;
 pub use packet::{ClientHello, ServerHello};
@@ -32,7 +33,7 @@ use packet::{Packet, ServerComplete, ServerPubkey};
 pub use server::{ServerStream, ServerStreamBuilder};
 
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
-pub const ED25519_PUBLIC_KEY_LEN: usize = 32;
+const ED25519_PUBLIC_KEY_LEN: usize = 32;
 pub const SHA256_DIGEST_LEN: usize = 32;
 macro_rules! key_kinds {
     ($algorithm:literal, $version:literal) => {
