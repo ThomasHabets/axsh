@@ -12,8 +12,8 @@ use aws_lc_rs::{
 use crate::{composite, fido2, sha256_bytes};
 
 const MAGIC: &[u8] = b"AXSHCK03";
-pub(crate) const PUBLIC_LEN: usize = 1312;
-pub(crate) const SIGNATURE_LEN: usize = 2420;
+pub(crate) const ML_DSA_44_PUBLIC_LEN: usize = 1312;
+pub(crate) const ML_DSA_44_SIGNATURE_LEN: usize = 2420;
 
 /// The connection signature algorithm to request at key generation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -80,7 +80,7 @@ impl Algorithm {
 
     pub(crate) fn public_len(self) -> usize {
         match self {
-            Self::Mldsa44 => PUBLIC_LEN,
+            Self::Mldsa44 => ML_DSA_44_PUBLIC_LEN,
 
             Self::Mldsa65 => 1952,
             Self::Mldsa87 => 2592,
@@ -96,7 +96,7 @@ impl Algorithm {
 
     pub(crate) fn valid_signature_len(self, len: usize) -> bool {
         match self {
-            Self::Mldsa44 => len == SIGNATURE_LEN,
+            Self::Mldsa44 => len == ML_DSA_44_SIGNATURE_LEN,
 
             Self::Mldsa65 => len == 3309,
             Self::Mldsa87 => len == 4627,
@@ -550,7 +550,7 @@ fn simulate_assertion(
     let mut auth = sha256_bytes(rp.as_bytes()).to_vec();
     auth.push(flags);
     auth.extend(1_u32.to_be_bytes());
-    let mut signature = vec![0; SIGNATURE_LEN];
+    let mut signature = vec![0; ML_DSA_44_SIGNATURE_LEN];
     key.sign(&[auth.as_slice(), challenge].concat(), &mut signature)?;
     auth.extend(signature);
     Ok(auth)
