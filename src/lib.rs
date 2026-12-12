@@ -23,7 +23,39 @@
 //!     move |_server_hello, _server_public_key| Ok(()),
 //! ).await?;
 //! stream.write_all(b"hello world\n").await?;
+//! stream.shutdown().await?;
+//! tokio::io::copy(&mut stream, &mut tokio::io::sink()).await?;
 //! # Ok::<(), anyhow::Error>(())
+//! # }
+//! ```
+//!
+//! ## Example server
+//!
+//! This server accepts one connection from the client whose public key is
+//! stored in `client.pub` in the format printed by `axsh-pubkey`.
+//!
+//! ```no_run
+//! # #[tokio::main]
+//! # async fn main() -> anyhow::Result<()> {
+//! use std::collections::HashMap;
+//! use tokio::io::{AsyncReadExt, AsyncWriteExt};
+//!
+//! let conn_sign = axsh::ConnSign::from_file("server.key")?;
+//! let client_key = std::fs::read_to_string("client.pub")?;
+//! let client_key = axsh::parse_authorized_conn_key(client_key.trim())?;
+//! let authorized_keys = HashMap::from([(axsh::sha256_bytes(&client_key), client_key)]);
+//!
+//! let listener = tokio::net::TcpListener::bind("localhost:1234").await?;
+//! let (tcp, _) = listener.accept().await?;
+//! let mut stream = axsh::ServerStreamBuilder::new()
+//!     .build(tcp, &conn_sign, &authorized_keys)
+//!     .await?;
+//!
+//! let mut message = String::new();
+//! stream.read_to_string(&mut message).await?;
+//! print!("{message}");
+//! stream.shutdown().await?;
+//! # Ok(())
 //! # }
 //! ```
 #![allow(clippy::similar_names)]
