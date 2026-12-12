@@ -92,6 +92,22 @@ fn load_authorized_keys(
     Ok(keys)
 }
 
+// Signal the whole command group before Tokio drops and reaps the shell.
+struct CommandGroup(Option<u32>);
+
+impl Drop for CommandGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let result = std::process::Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{pid}")])
+                .status();
+            if !matches!(result, Ok(status) if status.success()) {
+                log::warn!("could not stop command group {pid}: {result:?}");
+            }
+        }
+    }
+}
+
 /// Run one shell command line and stream its stdout and stderr to the client.
 async fn run_command_line<W: tokio::io::AsyncWrite + Unpin>(
     write: &mut W,
@@ -100,10 +116,13 @@ async fn run_command_line<W: tokio::io::AsyncWrite + Unpin>(
     let mut child = Command::new("/bin/sh")
         .arg("-lc")
         .arg(command)
+        .process_group(0)
+        .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let mut group = CommandGroup(child.id());
     let mut stdout = child
         .stdout
         .take()
@@ -141,6 +160,7 @@ async fn run_command_line<W: tokio::io::AsyncWrite + Unpin>(
     }
 
     let status = child.wait().await?;
+    group.0 = None;
     let exit_status = status
         .code()
         .map_or_else(|| format!("unknown ({status})"), |code| code.to_string());
@@ -159,25 +179,36 @@ async fn handle_connection(
     handshake_timeout: std::time::Duration,
 ) -> std::io::Result<()> {
     let authorized_keys = load_authorized_keys(authorized_keys_path)?;
-    let mut stream = ServerStreamBuilder::new()
+    let stream = ServerStreamBuilder::new()
         .handshake_timeout(handshake_timeout)
         .build(stream, conn_sign.as_ref(), &authorized_keys)
         .await?;
-    if false {
-        stream.keepalive().await?;
-    }
-    let (read, mut write) = tokio::io::split(stream);
-    let mut linereader = tokio::io::BufReader::new(read);
-
-    loop {
-        let Some(command) = common::read_command(&mut linereader).await? else {
-            break;
-        };
-        log::info!("executing command from client: {command}");
-        run_command_line(&mut write, &command).await?;
-    }
-    write.shutdown().await?;
+    serve_commands(stream).await?;
     log::info!("client disconnected");
+    Ok(())
+}
+
+async fn serve_commands(stream: impl AsyncReadWrite) -> std::io::Result<()> {
+    let (read, mut write) = tokio::io::split(stream);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    // A read failure cancels the running command. Clean EOF drains the queue.
+    let receive = async move {
+        let mut reader = tokio::io::BufReader::new(read);
+        while let Some(command) = common::read_command(&mut reader).await? {
+            tx.send(command)
+                .await
+                .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let execute = async move {
+        while let Some(command) = rx.recv().await {
+            log::info!("executing command from client: {command}");
+            run_command_line(&mut write, &command).await?;
+        }
+        write.shutdown().await
+    };
+    tokio::try_join!(receive, execute)?;
     Ok(())
 }
 
@@ -318,6 +349,20 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 
         std::fs::remove_file(path).expect("failed to remove allowlist");
+    }
+
+    #[tokio::test]
+    async fn failed_output_stops_command_group() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let marker = dir.path().join("survived");
+        let command = format!("(sleep 1; touch '{}') & echo ready; wait", marker.display());
+        let (mut writer, reader) = tokio::io::duplex(16);
+        drop(reader);
+        let error = run_command_line(&mut writer, &command).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert!(!marker.exists());
+        Ok(())
     }
 
     #[tokio::test]
