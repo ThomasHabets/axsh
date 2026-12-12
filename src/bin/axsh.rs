@@ -7,7 +7,8 @@ use std::str::FromStr;
 use agw::r#async::AGW;
 use clap::Parser;
 use log::{debug, info};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+mod common;
 
 use axsh::{
     ClientStreamBuilder, ConnSign, LogLevel, ServerHello, conn_key_kind, format_known_host,
@@ -261,8 +262,8 @@ async fn main() -> std::io::Result<()> {
     info!("Handshake successful");
     let (mut read, mut write) = tokio::io::split(client);
     let send = async {
-        let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-        while let Some(mut line) = stdin.next_line().await? {
+        let mut stdin = BufReader::new(tokio::io::stdin());
+        while let Some(mut line) = common::read_command(&mut stdin).await? {
             line.push('\n');
             write.write_all(line.as_bytes()).await?;
             write.flush().await?;

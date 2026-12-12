@@ -10,7 +10,7 @@ use anyhow::anyhow;
 use clap::Parser;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use log::info;
-use tokio::io::AsyncBufReadExt;
+mod common;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -167,10 +167,10 @@ async fn handle_connection(
         stream.keepalive().await?;
     }
     let (read, mut write) = tokio::io::split(stream);
-    let mut linereader = tokio::io::BufReader::new(read).lines();
+    let mut linereader = tokio::io::BufReader::new(read);
 
     loop {
-        let Some(command) = linereader.next_line().await? else {
+        let Some(command) = common::read_command(&mut linereader).await? else {
             break;
         };
         log::info!("executing command from client: {command}");
