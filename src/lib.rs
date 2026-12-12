@@ -152,6 +152,9 @@ pub const DEFAULT_HANDSHAKE_TIMEOUT_STR: &str = "5m";
 /// Bare numbers are seconds. The suffixes `ms`, `s`, `m`, and `h` are also
 /// accepted.
 pub fn parse_duration(arg: &str) -> anyhow::Result<std::time::Duration> {
+    if let Some(ms) = arg.strip_suffix("ms") {
+        return Ok(std::time::Duration::from_millis(ms.parse()?));
+    }
     if let Some(seconds) = arg.strip_suffix('s') {
         return Ok(std::time::Duration::from_secs(seconds.parse()?));
     }
@@ -369,6 +372,14 @@ impl PacketVerify {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duration_milliseconds() {
+        assert_eq!(
+            super::parse_duration("500ms").unwrap(),
+            std::time::Duration::from_millis(500)
+        );
+    }
+
     use super::{ConnSign, format_sha256_fingerprint};
     use crate::Role;
 
