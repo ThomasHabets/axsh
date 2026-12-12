@@ -202,3 +202,8 @@ To exercise one physical token with both role credentials, run:
 ```sh
 AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
   AXSH_TEST_DEVICE=/dev/hidrawN cargo test physical_fido2_when_configured -- --nocapture
+```
+
+## For 0.8.0 semver breaking
+
+* Switch `ConnSign::enroll_with_algorithm` and `for_role` to use `PathBuf`

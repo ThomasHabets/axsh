@@ -16,6 +16,8 @@ pub(crate) const ML_DSA_44_PUBLIC_LEN: usize = 1312;
 pub(crate) const ML_DSA_44_SIGNATURE_LEN: usize = 2420;
 
 /// The connection signature algorithm to request at key generation.
+///
+/// Anything with `Mldsa` in the name is quantum resistant. The rest are not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 #[repr(u8)]
 pub enum Algorithm {
@@ -78,6 +80,7 @@ impl Algorithm {
             .find(|algorithm| i128::from(algorithm.cose_id()) == id)
     }
 
+    #[must_use]
     pub(crate) fn public_len(self) -> usize {
         match self {
             Self::Mldsa44 => ML_DSA_44_PUBLIC_LEN,
@@ -94,6 +97,7 @@ impl Algorithm {
         }
     }
 
+    #[must_use]
     pub(crate) fn valid_signature_len(self, len: usize) -> bool {
         match self {
             Self::Mldsa44 => len == ML_DSA_44_SIGNATURE_LEN,
@@ -110,6 +114,7 @@ impl Algorithm {
         }
     }
 
+    #[must_use]
     pub(crate) fn verify(self, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
         let verifier: &dyn VerificationAlgorithm = match self {
             Self::Mldsa44 => &signature::ML_DSA_44,
@@ -131,6 +136,7 @@ impl Algorithm {
             .is_ok()
     }
 
+    #[must_use]
     pub(crate) fn pq_signer(self) -> Option<&'static PqdsaSigningAlgorithm> {
         match self {
             Self::Mldsa44 => Some(&ML_DSA_44_SIGNING),
@@ -140,6 +146,7 @@ impl Algorithm {
         }
     }
 
+    #[must_use]
     pub(crate) fn ec_signer(self) -> Option<&'static EcdsaSigningAlgorithm> {
         match self {
             Self::Es256 => Some(&signature::ECDSA_P256_SHA256_ASN1_SIGNING),
@@ -149,6 +156,7 @@ impl Algorithm {
         }
     }
 
+    #[must_use]
     fn software_tag(self) -> u8 {
         (self as u8) * 4
     }
@@ -156,14 +164,17 @@ impl Algorithm {
 
 const AUTH_DATA_LEN: usize = 37;
 
+#[must_use]
 pub(crate) fn tagged_algorithm(tag: u8) -> Option<Algorithm> {
     Algorithm::ALL.get(usize::from(tag / 4)).copied()
 }
 
+#[must_use]
 fn token_tag(algorithm: Algorithm, role: Role, require_uv: bool) -> u8 {
     algorithm.software_tag() + if require_uv { 3 } else { role.tag() }
 }
 
+#[must_use]
 fn token_policy(tag: u8) -> Option<(Algorithm, Role, bool)> {
     let (role, require_uv) = match tag % 4 {
         1 => (Role::Client, false),
@@ -174,6 +185,7 @@ fn token_policy(tag: u8) -> Option<(Algorithm, Role, bool)> {
     Some((tagged_algorithm(tag)?, role, require_uv))
 }
 
+#[must_use]
 pub(crate) fn valid_proof_len(len: usize) -> bool {
     Algorithm::ALL.into_iter().any(|algorithm| {
         algorithm.valid_signature_len(len)
@@ -183,6 +195,9 @@ pub(crate) fn valid_proof_len(len: usize) -> bool {
     })
 }
 
+/// Connection Signer key role.
+///
+/// Basically it's neater if the key can only be used for one purpose.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Role {
     Client,
@@ -207,6 +222,7 @@ impl Role {
     }
 }
 
+/// Connection Signer. Used during handshake and thus needed to handshake a stream.
 pub struct ConnSign {
     backend: Backend,
     device: Option<String>,
@@ -304,11 +320,12 @@ impl ConnSign {
         })
     }
 
+    /// Generate a new software based connection signer with the default algorithm.
     pub fn new() -> Result<Self> {
         Self::new_with_algorithm(Algorithm::default())
     }
 
-    /// Generate a software identity with the requested connection algorithm.
+    /// Generate a new software identity with the requested algorithm.
     pub fn new_with_algorithm(algorithm: Algorithm) -> Result<Self> {
         Ok(Self {
             backend: Backend::Software(algorithm, Box::new(SoftwareKey::generate(algorithm)?)),
@@ -347,12 +364,19 @@ impl ConnSign {
         Ok(identity)
     }
 
+    /// Load a Connection Signer private key by file name.
+    ///
+    /// Can be a software or hardware key.
     pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
         Self::from_bytes(
             &std::fs::read(path.as_ref())
                 .with_context(|| format!("reading {:?}", path.as_ref()))?,
         )
     }
+
+    /// Load a Connection Signer private key by its bytes.
+    ///
+    /// Can be a software or hardware key.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         let (&tag, bytes) = data
             .strip_prefix(MAGIC)
@@ -404,6 +428,11 @@ impl ConnSign {
         self.device = device;
         Ok(self)
     }
+
+    /// Write Connection signer key to file.
+    ///
+    /// For software keys, this is a very sensitive file. For hardware keys,
+    /// paired with the hardware, this allows use of the key.
     pub fn write_to_file(&self, path: impl AsRef<Path>) -> Result<()> {
         let mut bytes = MAGIC.to_vec();
         match &self.backend {
@@ -435,6 +464,8 @@ impl ConnSign {
         std::io::Write::write_all(&mut opts.open(path)?, &bytes)?;
         Ok(())
     }
+
+    /// Public key bytes of the connection signer key.
     pub fn public_key_bytes(&self) -> Result<Vec<u8>> {
         let (tag, key) = match &self.backend {
             #[cfg(test)]
