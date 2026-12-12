@@ -147,24 +147,34 @@ fn confirm_and_add_known_host(
     public_key: &[u8],
 ) -> std::io::Result<()> {
     let fingerprint = format_sha256_fingerprint(public_key);
+    let terminal = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("cannot confirm unknown host without a controlling terminal: {err}"),
+            )
+        })?;
     let kind = conn_key_kind(public_key);
-    let mut stderr = std::io::stderr().lock();
+    let mut terminal = std::io::BufReader::new(terminal);
     std::io::Write::write_all(
-        &mut stderr,
+        terminal.get_mut(),
         format!("The authenticity of host '{host}' can't be established.\n").as_bytes(),
     )?;
     std::io::Write::write_all(
-        &mut stderr,
+        terminal.get_mut(),
         format!("{kind} key fingerprint is {fingerprint}.\n").as_bytes(),
     )?;
     std::io::Write::write_all(
-        &mut stderr,
+        terminal.get_mut(),
         b"Are you sure you want to continue connecting (yes/no)? ",
     )?;
-    std::io::Write::flush(&mut stderr)?;
+    std::io::Write::flush(terminal.get_mut())?;
 
     let mut response = String::new();
-    std::io::stdin().read_line(&mut response)?;
+    std::io::BufRead::read_line(&mut terminal, &mut response)?;
     if response.trim() != "yes" {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -173,6 +183,7 @@ fn confirm_and_add_known_host(
     }
 
     append_known_host(path, host, public_key)?;
+    let mut stderr = std::io::stderr().lock();
     std::io::Write::write_all(
         &mut stderr,
         format!("Warning: Permanently added '{host}' ({kind}) to the list of known hosts.\n")
