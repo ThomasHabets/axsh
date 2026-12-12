@@ -155,16 +155,18 @@ pub fn parse_duration(arg: &str) -> anyhow::Result<std::time::Duration> {
     if let Some(ms) = arg.strip_suffix("ms") {
         return Ok(std::time::Duration::from_millis(ms.parse()?));
     }
-    if let Some(seconds) = arg.strip_suffix('s') {
-        return Ok(std::time::Duration::from_secs(seconds.parse()?));
-    }
-    if let Some(minutes) = arg.strip_suffix('m') {
-        return Ok(std::time::Duration::from_mins(minutes.parse()?));
-    }
-    if let Some(hours) = arg.strip_suffix('h') {
-        return Ok(std::time::Duration::from_hours(hours.parse()?));
-    }
-    Ok(std::time::Duration::from_secs(arg.parse()?))
+    let (value, scale) = if let Some(minutes) = arg.strip_suffix('m') {
+        (minutes, 60)
+    } else if let Some(hours) = arg.strip_suffix('h') {
+        (hours, 3600)
+    } else {
+        (arg.strip_suffix('s').unwrap_or(arg), 1)
+    };
+    let seconds = value
+        .parse::<u64>()?
+        .checked_mul(scale)
+        .ok_or_else(|| anyhow::anyhow!("duration exceeds maximum seconds"))?;
+    Ok(std::time::Duration::from_secs(seconds))
 }
 
 pub(crate) fn handshake_timeout_error(timeout: std::time::Duration) -> std::io::Error {
@@ -372,6 +374,15 @@ impl PacketVerify {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duration_overflow() {
+        for suffix in ["m", "h"] {
+            assert!(super::parse_duration(&format!("{}{suffix}", u64::MAX)).is_err());
+        }
+        assert_eq!(super::parse_duration("2h").unwrap().as_secs(), 7200);
+        assert_eq!(super::parse_duration("5m").unwrap().as_secs(), 300);
+    }
+
     #[test]
     fn duration_milliseconds() {
         assert_eq!(
