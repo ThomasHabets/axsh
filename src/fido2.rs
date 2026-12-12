@@ -58,14 +58,18 @@ impl Drop for CancelOnDrop {
 }
 
 pub(crate) async fn run<T: Send + 'static>(
-    device: Option<String>,
+    device: Option<impl Into<std::path::PathBuf>>,
     operation: impl FnOnce(&mut Token<CtapHidDevice>) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let device = match device {
+        Some(p) => p.into(),
+        None => discover()?,
+    };
+
     let cancel = Arc::new(AtomicBool::new(false));
     let guard = CancelOnDrop(cancel.clone());
     let result = tokio::task::spawn_blocking(move || {
-        let path = device.map_or_else(discover, |path| Ok(PathBuf::from(path)))?;
-        let lock = File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let lock = File::open(&device).with_context(|| format!("opening {}", device.display()))?;
         loop {
             ensure!(!cancel.load(Ordering::Relaxed), "FIDO2 operation cancelled");
             match lock.try_lock() {
@@ -74,8 +78,8 @@ pub(crate) async fn run<T: Send + 'static>(
                 Err(TryLockError::Error(error)) => return Err(error.into()),
             }
         }
-        let mut device = CtapHidDevice::open(&path)
-            .with_context(|| format!("opening FIDO2 channel on {}", path.display()))?;
+        let mut device = CtapHidDevice::open(&device)
+            .with_context(|| format!("opening FIDO2 channel on {}", device.display()))?;
         device.set_cancel_flag(cancel.clone());
         let unexpected_touch = Arc::new(AtomicBool::new(false));
         let reject_touch = Arc::new(AtomicBool::new(false));

@@ -20,14 +20,25 @@ struct Args {
     role: Option<Role>,
     /// FIDO2 hidraw device path.
     #[arg(long, requires = "fido2_action")]
-    device: Option<String>,
+    device: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
+    #[allow(clippy::unnecessary_debug_formatting)]
+    let device_string = args
+        .device
+        .map(|x| x.into_os_string().into_string())
+        .transpose()
+        .map_err(|p| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Invalid UTF-8 in path: {p:?}"),
+            )
+        })?;
     if args.list {
-        match fido2_algorithms(args.device).await? {
+        match fido2_algorithms(device_string).await? {
             Some(ids) if !ids.is_empty() => {
                 for id in ids {
                     if let Some(name) = Algorithm::from_cose_id(id)
@@ -48,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
     let algorithm = args.algorithm.unwrap_or_default();
     let key = if let Some(role) = args.role {
         anyhow::ensure!(!output.try_exists()?, "output already exists");
-        ConnSign::enroll_with_algorithm(role, args.device, algorithm).await?
+        ConnSign::enroll_with_algorithm(role, device_string, algorithm).await?
     } else {
         ConnSign::new_with_algorithm(algorithm)?
     };

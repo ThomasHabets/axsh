@@ -1,4 +1,5 @@
-use std::{path::Path, time::Duration};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::{
@@ -225,7 +226,7 @@ impl Role {
 /// Connection Signer. Used during handshake and thus needed to handshake a stream.
 pub struct ConnSign {
     backend: Backend,
-    device: Option<String>,
+    device: Option<PathBuf>,
 }
 enum Backend {
     #[cfg(test)]
@@ -339,10 +340,10 @@ impl ConnSign {
         device: Option<String>,
         algorithm: Algorithm,
     ) -> Result<Self> {
-        let selected_device = device.clone();
+        let device: Option<PathBuf> = device.map(PathBuf::from);
         let enrolled = tokio::time::timeout(
             Duration::from_secs(120),
-            fido2::run(selected_device, move |token| token.enroll(role, algorithm)),
+            fido2::run(device.as_ref(), move |token| token.enroll(role, algorithm)),
         )
         .await??;
         let identity = Self {
@@ -411,8 +412,10 @@ impl ConnSign {
             device: None,
         })
     }
+
     /// Select a hardware device and check the identity before starting a session.
     pub fn for_role(mut self, role: Role, device: Option<String>) -> Result<Self> {
+        let device: Option<PathBuf> = device.map(PathBuf::from);
         match &self.backend {
             Backend::Software(..) => {
                 ensure!(device.is_none(), "--device requires a FIDO2 identity");
@@ -506,7 +509,7 @@ impl ConnSign {
                 let credential = credential.clone();
                 let require_uv = *require_uv;
                 let algorithm = *algorithm;
-                let proof = fido2::run(self.device.clone(), move |token| {
+                let proof = fido2::run(self.device.as_ref(), move |token| {
                     token.assertion(role, algorithm, require_uv, &credential, challenge)
                 })
                 .await?;
