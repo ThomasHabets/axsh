@@ -225,7 +225,7 @@ async fn main() -> std::io::Result<()> {
     debug!("Connected");
 
     info!("Handshaking…");
-    let mut client = {
+    let client = {
         let addr = args.addr.clone();
         let conn_sign = ConnSign::from_file(&args.key_path)
             .map_err(std::io::Error::other)?
@@ -259,38 +259,29 @@ async fn main() -> std::io::Result<()> {
             .await?
     };
     info!("Handshake successful");
-    let mut stdin = BufReader::new(tokio::io::stdin()).lines();
-    let mut stdin_open = true;
-    let mut stdout = tokio::io::stdout();
-
-    loop {
-        let mut buf = [0u8; 1024];
-        tokio::select! {
-            read_result = client.read(&mut buf) => {
-                let n = read_result?;
-                if n == 0 {
-                    break;
-                }
-                stdout.write_all(&buf[..n]).await?;
-                stdout.flush().await?;
-            }
-            line_result = stdin.next_line(), if stdin_open => {
-                if let Some(line) = line_result? {
-                        let mut buf = line.as_bytes().to_vec();
-                        buf.push(b'\n');
-                        client.write_all(&buf).await?;
-                        if false {
-                            client.keepalive().await?;
-                        }
-                        client.flush().await?;
-                    } else {
-                        stdin_open = false;
-                        client.shutdown().await?;
-                }
-            }
+    let (mut read, mut write) = tokio::io::split(client);
+    let send = async {
+        let mut stdin = BufReader::new(tokio::io::stdin()).lines();
+        while let Some(mut line) = stdin.next_line().await? {
+            line.push('\n');
+            write.write_all(line.as_bytes()).await?;
+            write.flush().await?;
         }
-    }
-    client.shutdown().await?;
+        write.shutdown().await
+    };
+    let receive = async {
+        let mut stdout = tokio::io::stdout();
+        let mut buf = [0u8; 1024];
+        loop {
+            let n = read.read(&mut buf).await?;
+            if n == 0 {
+                return Ok::<(), std::io::Error>(());
+            }
+            stdout.write_all(&buf[..n]).await?;
+            stdout.flush().await?;
+        }
+    };
+    tokio::try_join!(send, receive)?;
     // Direwolf seems to need a bit of time before exiting, or it won't send a
     // `DISC`.
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
