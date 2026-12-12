@@ -1,3 +1,31 @@
+//! Library and binaries for creating secure yet compliant amateur radio
+//! connections.
+//!
+//! <https://github.com/ThomasHabets/axsh>
+//!
+//! ## Example client
+//!
+//! This client does not verify the server cert at all.
+//!
+//! ```no_run
+//! # #[tokio::main]
+//! # async fn main() -> anyhow::Result<()> {
+//! # use tokio::io::AsyncWriteExt;
+//! let tcp = tokio::net::TcpStream::connect("localhost:1234").await?;
+//!
+//! let conn_sign = axsh::ConnSign::from_file("client.key")?;
+//! let mut stream = axsh::ClientStreamBuilder::new().build(
+//!     tcp,
+//!     conn_sign,
+//!     // Look up cached server key.
+//!     move |_server_hello| Ok(None),
+//!     // Verify that the server public key bytes are what we expect.
+//!     move |_server_hello, _server_public_key| Ok(()),
+//! ).await?;
+//! stream.write_all(b"hello world\n").await?;
+//! # Ok::<(), anyhow::Error>(())
+//! # }
+//! ```
 #![allow(clippy::similar_names)]
 #![allow(clippy::missing_errors_doc)]
 #![allow(clippy::missing_panics_doc)]
@@ -34,6 +62,7 @@ pub use server::{ServerStream, ServerStreamBuilder};
 
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
 const ED25519_PUBLIC_KEY_LEN: usize = 32;
+#[doc(hidden)]
 pub const SHA256_DIGEST_LEN: usize = 32;
 macro_rules! key_kinds {
     ($algorithm:literal, $version:literal) => {
@@ -110,6 +139,7 @@ pub(crate) fn handshake_timeout_error(timeout: std::time::Duration) -> std::io::
     )
 }
 
+#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum LogLevel {
     Error,
