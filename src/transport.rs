@@ -9,6 +9,15 @@ use crate::{Packet, PacketSign, PacketVerify, hdlc};
 // Reserve both flags, worst-case escaping, FCS, packet type and signature.
 const MAX_PAYLOAD: usize = (hdlc::MAX_FRAME_SIZE - 2) / 2 - 2 - 1 - crate::ED25519_SIGNATURE_LEN;
 
+#[derive(PartialEq, Eq)]
+enum WriteState {
+    Open,
+    Draining,
+    EofQueued,
+    EofFlushed,
+    Closed,
+}
+
 /// Wrap an async byte stream with signed payload packet transport.
 ///
 /// This is a client/server agnostic underlying transport of [`ClientStream`]
@@ -23,8 +32,7 @@ pub(crate) struct PayloadStream<T> {
     write_buffer: Vec<u8>,
     write_offset: usize,
     read_eof: bool,
-    write_closing: bool,
-    eof_queued: bool,
+    write_state: WriteState,
 }
 
 impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
@@ -44,8 +52,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
             write_buffer: Vec::new(),
             write_offset: 0,
             read_eof: false,
-            write_closing: false,
-            eof_queued: false,
+            write_state: WriteState::Open,
         }
     }
 
@@ -59,12 +66,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        if buf.remaining() == 0 || self.read_eof {
+        if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
 
-        if self.read_offset == self.read_buffer.len() && !ready!(self.poll_fill_read_buffer(cx))? {
-            return Poll::Ready(Ok(()));
+        if self.read_eof
+            || (self.read_offset == self.read_buffer.len()
+                && !ready!(self.poll_fill_read_buffer(cx))?)
+        {
+            return self.poll_finish_transport(cx);
         }
 
         let available = self.read_buffer.len() - self.read_offset;
@@ -108,16 +118,31 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<std::io::Result<()>> {
-        self.write_closing = true;
-        if !self.eof_queued {
+        if self.write_state == WriteState::Open {
+            self.write_state = WriteState::Draining;
+        }
+        if self.write_state == WriteState::Draining {
             ready!(self.poll_drain_write_buffer(cx))?;
             let wire = Packet::Eof
                 .serialize_packet_signed(&self.packet_sign)
                 .map_err(std::io::Error::other)?;
             self.write_buffer = hdlc::encode(&wire);
-            self.eof_queued = true;
+            self.write_state = WriteState::EofQueued;
         }
-        self.poll_flush_payload(cx)
+        if self.write_state == WriteState::EofQueued {
+            ready!(self.poll_flush_payload(cx))?;
+            self.write_state = WriteState::EofFlushed;
+        }
+        self.poll_finish_transport(cx)
+    }
+
+    // AGW shutdown disconnects both directions. Either half may finish last.
+    fn poll_finish_transport(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.read_eof && self.write_state == WriteState::EofFlushed {
+            ready!(Pin::new(&mut self.stream).poll_shutdown(cx))?;
+            self.write_state = WriteState::Closed;
+        }
+        Poll::Ready(Ok(()))
     }
 
     fn poll_fill_read_buffer(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<bool>> {
@@ -192,7 +217,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
     }
 
     fn check_write_open(&self) -> std::io::Result<()> {
-        if self.write_closing {
+        if self.write_state != WriteState::Open {
             return Err(std::io::ErrorKind::BrokenPipe.into());
         }
         Ok(())
@@ -203,6 +228,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> PayloadStream<T> {
 mod tests {
     use super::*;
     use std::future::poll_fn;
+    use tokio::io::AsyncReadExt;
 
     #[tokio::test]
     async fn shutdown_preserves_queued_payload_and_the_reverse_direction() -> anyhow::Result<()> {
@@ -247,6 +273,10 @@ mod tests {
         });
         sent?;
         received?;
+        assert!(a.write_state == WriteState::Closed);
+        assert!(b.write_state == WriteState::Closed);
+        assert_eq!(a.stream.read(&mut [0]).await?, 0);
+        assert_eq!(b.stream.read(&mut [0]).await?, 0);
         Ok(())
     }
 
