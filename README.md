@@ -1,40 +1,38 @@
 # axsh
 
-Library and binaries for creating secure yet compliant amateur radio
-connections.
+axsh runs shell commands over authenticated amateur radio connections.
+**Traffic is signed, not encrypted.** Anyone listening can read commands
+and their output. Where encryption is permitted and bandwidth allows,
+prefer SSH.
 
-<https://github.com/ThomasHabets/axsh>
+Use `axsh` and `axshd` for remote commands, or build your own application
+with the [Rust library](https://docs.rs/axsh/). For trust assumptions and
+wire details, see [Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md) and [Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
 
-Servers and clients authenticate each handshake with ML-DSA-44 by default.  The
-identity can live in a software key file or on a FIDO2 authenticator. Each
-session uses fresh Ed25519 keys to sign payloads.
+## Installation
 
-## Compliance
+```shell
+cargo install axsh
+```
 
-Everything sent over the air is clear text. Nothing is encrypted or otherwise
-obfuscated. Anyone listening can even confirm that the signature is a signature,
-and not some secret communication channel.
+This installs the client, server and key management tools.
 
-And yet they cannot impersonate either side.
+## Choosing a transport
+
+Use TCP for local testing or IP over radio. On slow links such as 1200 bps
+Bell 202 or 300 bps Bell 103, use AX.25 directly through an AGW server
+such as [Dire Wolf](https://github.com/wb2osz/direwolf) or
+[rax25](https://crates.io/crates/rax25) with
+[rrmodem](https://crates.io/crates/rrmodem). This avoids TCP/IP overhead.
+See [the AX.25 stack illustrated](https://blog.habets.se/2026/12/The-complete-AX.25-stack.html).
 
 ## Performance
 
-Handshakes add about 5050 bytes in total, with default algorithms. The bulk of
-this is the ML-DSA signature, one each for end of the connection. This means
-that the handshake takes 30-40 seconds at 1200bps. This is as good as it gets
-while remaining quantum resistant.
-
-After the handshake, per packet overhead is an ed25519 signature, 64 bytes. At
-1200bps this is 0.42 seconds of airtime.
-
-At 9600bps this should be 4 seconds and 53ms, respectively. We really should get
-off of this 1200bsp standard. But it's just so cheap and easy to stick an
-[AIOC](https://github.com/skuep/AIOC) in a Baofeng and get a digital terminal.
-Of course nothing precludes running something faster and yet not G3RUH through
-that hardware.
-
-While we could choose to skip quantum resistance, and get the handshake down to
-maybe under a second, what's the fun in that?
+With the default ML-DSA-44 identities and a cached server key, a handshake
+takes about 5,050 bytes, mostly signatures. That's roughly 34 seconds at
+1200 bps or 4 seconds at 9600 bps before link overhead. Each subsequent
+record carries a 64-byte Ed25519 signature, adding about 0.43 seconds or
+53 milliseconds respectively.
 
 ## Usage
 
@@ -79,20 +77,20 @@ FIDO device. Use `--device /dev/hidrawN` to query just one device.
 Pass `--algorithm` to `axsh-keygen` for software or FIDO2 identities.
 FIDO2 enrollment requests the chosen algorithm from the authenticator.
 
-| Flag value | COSE ID | Algorithm |
-| --- | ---: | --- |
-| `mldsa44` (default) | -48 | ML-DSA-44 |
-| `mldsa65` | -49 | ML-DSA-65 |
-| `mldsa87` | -50 | ML-DSA-87 |
-| `es256` | -7 | ECDSA P-256 with SHA-256 |
-| `es384` | -35 | ECDSA P-384 with SHA-384 |
-| `es512` | -36 | ECDSA P-521 with SHA-512 |
-| `eddsa` (alias `ed25519`) | -8 | Ed25519 |
-| `mldsa44-es256` | -54 (draft) | Composite ML-DSA-44 and ECDSA P-256 |
-| `mldsa65-es256` | -55 (draft) | Composite ML-DSA-65 and ECDSA P-256 |
-| `mldsa65-es384` | -56 (draft) | Composite ML-DSA-65 and ECDSA P-384 |
-| `mldsa87-es384` | -57 (draft) | Composite ML-DSA-87 and ECDSA P-384 |
-| `mldsa44-ed25519` | -58 (draft) | Composite ML-DSA-44 and Ed25519 |
+| Flag value | Algorithm |
+| --- | --- |
+| `mldsa44` (default) | ML-DSA-44 |
+| `mldsa65` | ML-DSA-65 |
+| `mldsa87` | ML-DSA-87 |
+| `es256` | ECDSA P-256 with SHA-256 |
+| `es384` | ECDSA P-384 with SHA-384 |
+| `es512` | ECDSA P-521 with SHA-512 |
+| `eddsa` (alias `ed25519`) | Ed25519 |
+| `mldsa44-es256` | Composite ML-DSA-44 and ECDSA P-256 |
+| `mldsa65-es256` | Composite ML-DSA-65 and ECDSA P-256 |
+| `mldsa65-es384` | Composite ML-DSA-65 and ECDSA P-384 |
+| `mldsa87-es384` | Composite ML-DSA-87 and ECDSA P-384 |
+| `mldsa44-ed25519` | Composite ML-DSA-44 and Ed25519 |
 
 The four classical algorithms provide classical handshake authentication.
 Both peers must recognize the algorithm encoded in each trusted identity.
@@ -106,10 +104,7 @@ axsh that supports the composite identity. Either side can still use an
 existing ML-DSA-44 identity for proving its identity, they don't have to use the
 same algorithm.
 
-The composite signature follows
-[draft-ietf-jose-pq-composite-sigs-07](https://datatracker.ietf.org/doc/html/draft-ietf-jose-pq-composite-sigs-07),
-which proposes COSE IDs `-54` through `-58`. axsh uses these algorithms
-inside its existing handshake packet format.
+See the [protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md) for the draft identifiers.
 
 ### Run server
 
@@ -126,6 +121,9 @@ $ axshd \
 ```
 
 ### Run client
+
+Before accepting a new host, compare its fingerprint with the one obtained
+from the server over a trusted channel.
 
 ```shell
 $ axsh \
@@ -148,66 +146,16 @@ hello world
 
 That last line means `echo` ran successfully.
 
-## Security
-
-### Authentication (who is the other side?)
-
-Authentication depends on the long-term connection key and the peer's
-enrollment. A client enrolled as a hardware identity must present a signed
-FIDO user-presence flag. Use a token configured to enforce physical touch;
-axsh can check the signed flag but cannot inspect the token's button policy.
-
-### Hijack
-
-The bandwidth overhead of ML-DSA signatures is too high to use on every packet.
-Therefore the actual payload is secured with only ed25519 signatures.
-
-This means that someone with a quantum computer can hijack a connection already
-in progress, if they crack the key during the lifetime of the connection.
-
-A protection against this is to re-key periodically, which is currently not
-implemented.
-
-In the future I hope we can replace ed25519 with something both quantum safe and
-short.
-
-### Replay
-
-Connection signing (in `ClientHello` and `ServerComplete`) is protected against
-replay using a random 64bit integer, so handshakes can't be replayed.
-
-Packet signatures use a counter to prevent replay and reorder within a
-connection. The counter is not sent, but is part of what is signed.
-
-## Testing
+### Local TCP testing
 
 For local testing it's easier and faster to run over TCP. This is done by
 running `axsh` and `axshd` without `--agw-addr`.
 
 ```shell
-$ axshd -k server.key -a authorized_keys
+$ axshd -k server.key -a authorized_keys -l 127.0.0.1:12345
 
 # and in another terminal:
-$ axsh -k client.key -s M0QQQ-1 localhost:12345
+$ axsh -k client.key 127.0.0.1:12345
 ```
 
-## Memory safety
-
-This code depends on aws-lc-sys, which in turn is written in C. It should be
-possible to replace it with the ml-dsa, sha2, and ed25519 crates.
-
-## Key testing
-
-To exercise one physical token with both role credentials, run:
-
-```sh
-AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
-  AXSH_TEST_DEVICE=/dev/hidrawN cargo test physical_fido2_when_configured -- --nocapture
-```
-
-## For 0.8.0 semver breaking
-
-* Switch `ConnSign::enroll_with_algorithm` and `for_role` to use `PathBuf`
-* Un-pub `LogLevel`,`SHA256_DIGEST_LEN`, and anything else doc(hidden)
-* Switch from anyhow to thiserror, at least for the library parts
-* Newtype pub and priv keys
+For hardware tests and planned API changes, see [Development](https://github.com/ThomasHabets/axsh/blob/main/DEVELOPMENT.md).

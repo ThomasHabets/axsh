@@ -1,41 +1,23 @@
-//! Library and binaries for creating secure yet compliant amateur radio
-//! connections.
+//! Authenticated, **unencrypted** Tokio byte streams for amateur radio.
 //!
-//! <https://github.com/ThomasHabets/axsh>
+//! Supply an existing transport implementing `AsyncRead + AsyncWrite + Unpin`,
+//! such as a TCP stream or an AX.25 connection from [agw](https://docs.rs/agw/).
+//! Each peer uses a [`ConnSign`] identity to authenticate the handshake.
+//! See [Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md) and [Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
 //!
-//! ## Underlying connection
+//! [`ClientStreamBuilder`] takes callbacks to look up and approve the server
+//! key. [`ServerStreamBuilder`] takes authorized client keys indexed by
+//! [`sha256_bytes`]. The resulting [`ClientStream`] and [`ServerStream`]
+//! sign writes and verify reads. Call `shutdown()` to send authenticated EOF;
+//! you can still read the peer's response. A premature close is an error.
 //!
-//! TCP connections can be used for testing, or if the underlying network is IP
-//! over amateur radio.
-//!
-//! For slower modes, like classic bell202 1200bps, or 300bps bell103 commonly
-//! used on HF, you should likely use an AGW server such as [Dire
-//! Wolf](https://github.com/wb2osz/direwolf) or
-//! [rax25](http://crates.io/crates/rax25) with
-//! [rrmodem](crates.io/crates/rrmodem). You'll likely want to use [the agw
-//! crate](https://crates.io/crates/agw) to talk to rax25 or Dire Wolf.
-//!
-//! AGW means using AX.25, which is MUCH more efficient for slower links than
-//! TCP/IP.
-//!
-//! The rax25/rrmodem stack is [illustrated
-//! here](https://blog.habets.se/2026/12/The-complete-AX.25-stack.html).
-//!
-//! ## Non-amateur radio
-//!
-//! If you're running over a reasonably fast connection where encryption is
-//! permitted, then you should probably just use SSH. It doesn't have to be a
-//! TCP/IP link; I've run [SSH over
-//! bluetooth](https://blog.habets.se/2022/02/SSH-over-Bluetooth-cleanly.html).
-//!
-//! ## Authentication algorithms
-//!
-//! The default, ML-DSA-44, is recommended. It's quantum resistant. The drawback
-//! is that the handshakes take a while because if its large signatures.
+//! The examples use trusted public keys exported with `axsh-pubkey`.
+//! For key generation and the `axsh` and `axshd` binaries, see the
+//! [command-line guide](https://github.com/ThomasHabets/axsh/blob/main/README.md).
 //!
 //! ## Example client
 //!
-//! This client does not verify the server cert at all.
+//! This client pins the server identity to a trusted copy of `server.pub`.
 //!
 //! ```no_run
 //! # #[tokio::main]
@@ -44,13 +26,15 @@
 //! let tcp = tokio::net::TcpStream::connect("localhost:1234").await?;
 //!
 //! let conn_sign = axsh::ConnSign::from_file("client.key")?;
+//! let expected = std::fs::read_to_string("server.pub")?;
+//! let expected = axsh::parse_authorized_conn_key(expected.trim())?;
 //! let mut stream = axsh::ClientStreamBuilder::new().build(
 //!     tcp,
 //!     conn_sign,
-//!     // Look up cached server key.
-//!     move |_server_hello| Ok(None),
-//!     // Verify that the server public key bytes are what we expect.
-//!     move |_server_hello, _server_public_key| Ok(()),
+//!     // Supply the pinned key instead of requesting it over the link.
+//!     move |_| Ok(Some(expected)),
+//!     // The handshake must prove possession of that key.
+//!     |_, _| Ok(()),
 //! ).await?;
 //! stream.write_all(b"hello world\n").await?;
 //! stream.shutdown().await?;
