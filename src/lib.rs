@@ -142,9 +142,13 @@ pub fn conn_key_kind(public_key: &[u8]) -> &'static str {
 const MAX_CONNECTION_IDLE: std::time::Duration = std::time::Duration::from_hours(1);
 
 /// Default maximum time allowed for a client/server handshake to complete.
-///
-/// Keep these in sync!
+// This must be kept in sync with the `_STR` version, and a test verifies it.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
+/// Default maximum time allowed for a client/server handshake to complete.
+///
+/// This is useful as a visible `default_value` in command line parsing, instead
+/// of just referring to an unspecified "default timeout".
+// This must be kept in sync with the `_STR` version, and a test verifies it.
 pub const DEFAULT_HANDSHAKE_TIMEOUT_STR: &str = "5m";
 
 /// Helper function for use with clap to parse command line durations.
@@ -442,5 +446,34 @@ mod tests {
             format_sha256_fingerprint(b"foo"),
             "SHA256:LCa0a2j/xo/5m0U8HTBBNBNCLXBkg7+g+YpeiGJm564"
         );
+    }
+
+    #[test]
+    fn default_handshake_equal_duration_to_string() {
+        use crate::DEFAULT_HANDSHAKE_TIMEOUT;
+        use crate::DEFAULT_HANDSHAKE_TIMEOUT_STR;
+
+        let seconds = DEFAULT_HANDSHAKE_TIMEOUT.as_secs();
+
+        // We could use `jiff` to stringify the `Duration`, but for a compile
+        // time constant that's way overkill.
+        let s = if DEFAULT_HANDSHAKE_TIMEOUT.subsec_nanos() != 0 {
+            format!("{}ms", DEFAULT_HANDSHAKE_TIMEOUT.as_millis())
+        } else if seconds != 0 && seconds.is_multiple_of(60) {
+            format!("{}m", seconds / 60)
+        } else {
+            format!("{seconds}s")
+        };
+        assert_eq!(DEFAULT_HANDSHAKE_TIMEOUT_STR, &s);
+    }
+
+    #[test]
+    fn default_handshake_equal_string_to_duration() {
+        use crate::DEFAULT_HANDSHAKE_TIMEOUT;
+        use crate::DEFAULT_HANDSHAKE_TIMEOUT_STR;
+        use crate::parse_duration;
+
+        let d = parse_duration(DEFAULT_HANDSHAKE_TIMEOUT_STR).unwrap();
+        assert_eq!(d, DEFAULT_HANDSHAKE_TIMEOUT);
     }
 }
