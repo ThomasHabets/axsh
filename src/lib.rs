@@ -3,6 +3,36 @@
 //!
 //! <https://github.com/ThomasHabets/axsh>
 //!
+//! ## Underlying connection
+//!
+//! TCP connections can be used for testing, or if the underlying network is IP
+//! over amateur radio.
+//!
+//! For slower modes, like classic bell202 1200bps, or 300bps bell103 commonly
+//! used on HF, you should likely use an AGW server such as [Dire
+//! Wolf](https://github.com/wb2osz/direwolf) or
+//! [rax25](http://crates.io/crates/rax25) with
+//! [rrmodem](crates.io/crates/rrmodem). You'll likely want to use [the agw
+//! crate](https://crates.io/crates/agw) to talk to rax25 or Dire Wolf.
+//!
+//! AGW means using AX.25, which is MUCH more efficient for slower links than
+//! TCP/IP.
+//!
+//! The rax25/rrmodem stack is [illustrated
+//! here](https://blog.habets.se/2026/12/The-complete-AX.25-stack.html).
+//!
+//! ## Non-amateur radio
+//!
+//! If you're running over a reasonably fast connection where encryption is
+//! permitted, then you should probably just use SSH. It doesn't have to be a
+//! TCP/IP link; I've run [SSH over
+//! bluetooth](https://blog.habets.se/2022/02/SSH-over-Bluetooth-cleanly.html).
+//!
+//! ## Authentication algorithms
+//!
+//! The default, ML-DSA-44, is recommended. It's quantum resistant. The drawback
+//! is that the handshakes take a while because if its large signatures.
+//!
 //! ## Example client
 //!
 //! This client does not verify the server cert at all.
