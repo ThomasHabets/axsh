@@ -194,6 +194,7 @@ pub(crate) fn random_u64() -> std::io::Result<u64> {
 }
 
 /// Initialize stderr logging with the requested log level.
+#[doc(hidden)]
 pub fn init_logging(level: LogLevel) -> Result<()> {
     stderrlog::new()
         .verbosity(level as usize)

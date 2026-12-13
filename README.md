@@ -207,6 +207,6 @@ AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
 ## For 0.8.0 semver breaking
 
 * Switch `ConnSign::enroll_with_algorithm` and `for_role` to use `PathBuf`
-* Un-pub `LogLevel`
-* Un-pub `SHA256_DIGEST_LEN`
+* Un-pub `LogLevel`,`SHA256_DIGEST_LEN`, and anything else doc(hidden)
 * Switch from anyhow to thiserror, at least for the library parts
+* Newtype pub and priv keys
