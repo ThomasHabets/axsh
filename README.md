@@ -71,7 +71,8 @@ If you don't have ML-DSA-44 support, you can forego quantum resistance with a
 Yubikey 5 or newer (it needs FIDO2 support), and generate the type of key that
 your hardware supports.
 
-To get a list of supported algorithms with your key, run `axsh-keygen --list`.
+Run `axsh-keygen --list` to see the algorithms advertised by each detected
+FIDO device. Use `--device /dev/hidrawN` to query just one device.
 
 ### Select a signature algorithm
 

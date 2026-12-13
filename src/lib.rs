@@ -87,7 +87,7 @@ mod server;
 mod transport;
 use base64::{decode_base64, encode_base64};
 pub use client::{ClientStream, ClientStreamBuilder};
-pub use fido2::fido2_algorithms;
+pub use fido2::{fido2_algorithms, fido2_devices};
 pub use packet::ServerHello;
 use packet::{ClientHello, Packet, ServerComplete, ServerPubkey};
 pub use server::{ServerStream, ServerStreamBuilder};

@@ -1,5 +1,5 @@
 //! Generate a long-term axsh connection identity.
-use axsh::{Algorithm, ConnSign, Role, fido2_algorithms};
+use axsh::{Algorithm, ConnSign, Role, fido2_algorithms, fido2_devices};
 use clap::{ArgGroup, Parser, ValueEnum};
 
 #[derive(Parser)]
@@ -7,7 +7,7 @@ use clap::{ArgGroup, Parser, ValueEnum};
 struct Args {
     #[arg(required_unless_present = "list")]
     output: Option<std::path::PathBuf>,
-    /// List the COSE signature algorithms advertised by a FIDO2 device.
+    /// List COSE signature algorithms on all detected FIDO devices.
     #[arg(long, conflicts_with_all = ["output", "algorithm"])]
     list: bool,
     /// Signature algorithm (default: mldsa44).
@@ -38,22 +38,7 @@ async fn main() -> anyhow::Result<()> {
             )
         })?;
     if args.list {
-        match fido2_algorithms(device_string).await? {
-            Some(ids) if !ids.is_empty() => {
-                for id in ids {
-                    if let Some(name) = Algorithm::from_cose_id(id)
-                        .and_then(|algorithm| algorithm.to_possible_value())
-                    {
-                        println!("{id}\t{}", name.get_name());
-                    } else {
-                        println!("{id}");
-                    }
-                }
-            }
-            Some(_) => eprintln!("The device advertised an empty algorithm list."),
-            None => eprintln!("The device did not advertise an algorithm list."),
-        }
-        return Ok(());
+        return list_algorithms(device_string).await;
     }
     let output = args.output.expect("clap requires an output unless listing");
     let algorithm = args.algorithm.unwrap_or_default();
@@ -65,5 +50,45 @@ async fn main() -> anyhow::Result<()> {
     };
     key.write_to_file(&output)?;
     println!("wrote {}", output.display());
+    Ok(())
+}
+
+async fn list_algorithms(device: Option<String>) -> anyhow::Result<()> {
+    let devices = match device {
+        Some(device) => vec![device],
+        None => fido2_devices()?
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+    };
+    anyhow::ensure!(!devices.is_empty(), "no FIDO HID devices found");
+    let mut queried = false;
+    for device in devices {
+        println!("{device}");
+        let algorithms = match fido2_algorithms(Some(device.clone())).await {
+            Ok(algorithms) => algorithms,
+            Err(err) => {
+                println!("  Error: {err:#}");
+                continue;
+            }
+        };
+        queried = true;
+        match algorithms {
+            Some(ids) if !ids.is_empty() => {
+                for id in ids {
+                    if let Some(name) = Algorithm::from_cose_id(id)
+                        .and_then(|algorithm| algorithm.to_possible_value())
+                    {
+                        println!("  {id}\t{}", name.get_name());
+                    } else {
+                        println!("  {id}");
+                    }
+                }
+            }
+            Some(_) => println!("  The device advertised an empty algorithm list."),
+            None => println!("  The device did not advertise an algorithm list."),
+        }
+    }
+    anyhow::ensure!(queried, "could not query any FIDO device");
     Ok(())
 }

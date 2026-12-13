@@ -141,6 +141,17 @@ fn advertised_algorithms(info: &Value) -> Result<Option<Vec<i128>>> {
 }
 
 fn discover() -> Result<PathBuf> {
+    let mut devices = fido2_devices()?;
+    devices.retain(|path| CtapHidDevice::check_access(path).is_ok());
+    ensure!(
+        devices.len() == 1,
+        "select one accessible FIDO2 device with --device; found {devices:?}"
+    );
+    Ok(devices.remove(0))
+}
+
+/// List Linux hidraw paths whose readable descriptors advertise FIDO usage.
+pub fn fido2_devices() -> Result<Vec<PathBuf>> {
     let mut devices = Vec::new();
     for entry in
         std::fs::read_dir("/sys/class/hidraw").context("enumerating FIDO2 hidraw devices")?
@@ -150,15 +161,12 @@ fn discover() -> Result<PathBuf> {
             continue;
         };
         let path = Path::new("/dev").join(entry.file_name());
-        if is_fido_descriptor(&descriptor) && CtapHidDevice::check_access(&path).is_ok() {
+        if is_fido_descriptor(&descriptor) {
             devices.push(path);
         }
     }
-    ensure!(
-        devices.len() == 1,
-        "select one accessible FIDO2 device with --device; found {devices:?}"
-    );
-    Ok(devices.remove(0))
+    devices.sort();
+    Ok(devices)
 }
 
 fn is_fido_descriptor(mut descriptor: &[u8]) -> bool {
