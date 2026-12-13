@@ -19,18 +19,31 @@ axsh can check the signed flag but cannot inspect the token's button policy.
 ## Session hijacking
 
 Each peer chooses its own long-term identity algorithm. ML-DSA-44 is the
-default, but a classical identity does not provide post-quantum authentication.
+default. A classical (non-ML-DSA) identity does not provide post-quantum
+authentication.
 
-To limit airtime, each session uses fresh Ed25519 signing keys for stream
-records. Even with post-quantum identities, an attacker who can break
-Ed25519 during a session could forge records. There is no periodic rekeying.
+The bandwidth overhead of ML-DSA signatures is too high to use on every packet.
+Therefore the actual payload is secured with only ed25519 signatures.
+
+This means that someone with a quantum computer can hijack a connection already
+in progress, if they crack the key during the lifetime of the connection.  But
+cannot establish a new connection under a false identity.
+
+To limit the time that the Ed25519 key is exposed, each session uses fresh
+Ed25519 signing keys for stream records. Even with post-quantum identities, an
+attacker who can break Ed25519 during a session could forge records. There is no
+periodic rekeying implemented yet.
+
+In the future I hope we can replace Ed25519 with something both quantum safe and
+has short signatures.
 
 ## Replay and truncation
 
-Handshake proofs bind fresh challenges to the session keys. Per-direction
-counters and signed record types protect against replay, reordering and
-substitution. A signed end-of-stream distinguishes a clean shutdown from
-a dropped connection. An attacker can still interrupt communication.
+Connection signing (in `ClientHello` and `ServerComplete`) is protected against
+replay using a random 64bit integer, so handshakes can't be replayed.
+
+Packet signatures use a counter to prevent replay and reorder within a
+connection. The counter is not sent, but is part of what is signed.
 
 See the [protocol](PROTOCOL.md) for the exact signed fields.
 

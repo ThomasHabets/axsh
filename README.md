@@ -1,38 +1,46 @@
 # axsh
 
-axsh runs shell commands over authenticated amateur radio connections.
-**Traffic is signed, not encrypted.** Anyone listening can read commands
-and their output. Where encryption is permitted and bandwidth allows,
-prefer SSH.
+<https://github.com/ThomasHabets/axsh>
 
-Use `axsh` and `axshd` for remote commands, or build your own application
-with the [Rust library](https://docs.rs/axsh/). For trust assumptions and
-wire details, see [Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md) and [Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
+axsh runs shell commands over authenticated amateur radio connections.
+**Traffic is signed, not encrypted** per amateur radio license requirements.
+
+Anyone listening can read commands and their output, or for other applications,
+any other payload data. Where encryption is permitted and bandwidth allows,
+prefer SSH. It doesn't have to be a TCP/IP link; I've run [SSH over
+bluetooth](https://blog.habets.se/2022/02/SSH-over-Bluetooth-cleanly.html).
+
+Use `axsh` and `axshd` for remote commands, or build your own application with
+the [axsh Rust library](https://docs.rs/axsh/). For trust assumptions and wire
+details, see
+[Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md) and
+[Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
 
 ## Installation
 
 ```shell
-cargo install axsh
+cargo install --locked axsh
 ```
 
 This installs the client, server and key management tools.
 
 ## Choosing a transport
 
-Use TCP for local testing or IP over radio. On slow links such as 1200 bps
-Bell 202 or 300 bps Bell 103, use AX.25 directly through an AGW server
-such as [Dire Wolf](https://github.com/wb2osz/direwolf) or
+Use TCP for local testing or IP over radio. On slow links such as 1200 bps Bell
+202 or 300 bps Bell 103, use AX.25 directly through an AGW server such as [Dire
+Wolf](https://github.com/wb2osz/direwolf) or
 [rax25](https://crates.io/crates/rax25) with
-[rrmodem](https://crates.io/crates/rrmodem). This avoids TCP/IP overhead.
-See [the AX.25 stack illustrated](https://blog.habets.se/2026/12/The-complete-AX.25-stack.html).
+[rrmodem](https://crates.io/crates/rrmodem). This avoids TCP/IP overhead. See
+[the AX.25 stack
+illustrated](https://blog.habets.se/2026/12/The-complete-AX.25-stack.html).
 
 ## Performance
 
-With the default ML-DSA-44 identities and a cached server key, a handshake
-takes about 5,050 bytes, mostly signatures. That's roughly 34 seconds at
-1200 bps or 4 seconds at 9600 bps before link overhead. Each subsequent
-record carries a 64-byte Ed25519 signature, adding about 0.43 seconds or
-53 milliseconds respectively.
+With the default ML-DSA-44 identities and a cached server key, a handshake takes
+about 5,050 bytes, mostly signatures. That's roughly 34 seconds at 1200 bps or 4
+seconds at 9600 bps before link overhead. Each subsequent record after the
+handshake carries a 64-byte Ed25519 signature, adding about 0.43 seconds or 53
+milliseconds respectively.
 
 ## Usage
 
@@ -92,19 +100,15 @@ FIDO2 enrollment requests the chosen algorithm from the authenticator.
 | `mldsa87-es384` | Composite ML-DSA-87 and ECDSA P-384 |
 | `mldsa44-ed25519` | Composite ML-DSA-44 and Ed25519 |
 
-The four classical algorithms provide classical handshake authentication.
-Both peers must recognize the algorithm encoded in each trusted identity.
+The four classical algorithms (the ones without `mldsa` in them) provide
+classical handshake authentication.
 
 ### Experimental composite software identities
 
-Generate an ML-DSA-44 plus ECDSA P-256 identity with
-`axsh-keygen --algorithm mldsa44-es256 composite.key`. Use the usual
-`axsh-pubkey`, trust files, and `-k` option. Both peers need a version of
-axsh that supports the composite identity. Either side can still use an
-existing ML-DSA-44 identity for proving its identity, they don't have to use the
-same algorithm.
-
-See the [protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md) for the draft identifiers.
+Generate an ML-DSA-44 plus ECDSA P-256 identity with `axsh-keygen --algorithm
+mldsa44-es256 composite.key`. Use the usual `axsh-pubkey`, trust files, and `-k`
+option. Either side can still use an existing ML-DSA-44 or other identity for
+proving its identity, the two sides don't have to use the same algorithm.
 
 ### Run server
 
@@ -158,4 +162,5 @@ $ axshd -k server.key -a authorized_keys -l 127.0.0.1:12345
 $ axsh -k client.key 127.0.0.1:12345
 ```
 
-For hardware tests and planned API changes, see [Development](https://github.com/ThomasHabets/axsh/blob/main/DEVELOPMENT.md).
+For hardware tests and planned API changes, see
+[Development](https://github.com/ThomasHabets/axsh/blob/main/DEVELOPMENT.md).

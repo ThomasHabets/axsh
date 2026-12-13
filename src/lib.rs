@@ -1,19 +1,34 @@
-//! Authenticated, **unencrypted** Tokio byte streams for amateur radio.
+//! Authenticated, **unencrypted** byte streams for amateur radio.
+//!
+//! <https://github.com/ThomasHabets/axsh>
 //!
 //! Supply an existing transport implementing `AsyncRead + AsyncWrite + Unpin`,
 //! such as a TCP stream or an AX.25 connection from [agw](https://docs.rs/agw/).
+//!
 //! Each peer uses a [`ConnSign`] identity to authenticate the handshake.
-//! See [Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md) and [Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
+//! See [Security](https://github.com/ThomasHabets/axsh/blob/main/SECURITY.md)
+//! and [Protocol](https://github.com/ThomasHabets/axsh/blob/main/PROTOCOL.md).
+//!
+//! Keys can live in software or on FIDO2 hardware keys, and can be classical
+//! key pairs like ed25519, or post-quantum safe like ML-DSA-44.
 //!
 //! [`ClientStreamBuilder`] takes callbacks to look up and approve the server
-//! key. [`ServerStreamBuilder`] takes authorized client keys indexed by
-//! [`sha256_bytes`]. The resulting [`ClientStream`] and [`ServerStream`]
-//! sign writes and verify reads. Call `shutdown()` to send authenticated EOF;
-//! you can still read the peer's response. A premature close is an error.
+//! key.
 //!
-//! The examples use trusted public keys exported with `axsh-pubkey`.
-//! For key generation and the `axsh` and `axshd` binaries, see the
-//! [command-line guide](https://github.com/ThomasHabets/axsh/blob/main/README.md).
+//! [`ServerStreamBuilder`] takes authorized client keys indexed by hash in the
+//! format returned by [`sha256_bytes`].
+//!
+//! After the handshake, application data is signed by the not post-quantum safe
+//! ed25519 in a per connection ephemeral key.
+//!
+//! The resulting [`ClientStream`] and [`ServerStream`] sign writes and verify
+//! reads. Call `shutdown()` to send authenticated EOF; you can still read the
+//! peer's response after calling `shutdown()`. A premature close is detectable
+//! as an error by the other end.
+//!
+//! The examples use trusted public keys exported with `axsh-pubkey`. For key
+//! generation and the `axsh` and `axshd` binaries, see the [command-line
+//! guide](https://github.com/ThomasHabets/axsh/blob/main/README.md).
 //!
 //! ## Example client
 //!
@@ -31,10 +46,19 @@
 //! let mut stream = axsh::ClientStreamBuilder::new().build(
 //!     tcp,
 //!     conn_sign,
+//!     // Server pubkey lookup.
+//!     //
 //!     // Supply the pinned key instead of requesting it over the link.
-//!     move |_| Ok(Some(expected)),
-//!     // The handshake must prove possession of that key.
-//!     |_, _| Ok(()),
+//!     // Note that we did not even inspect the `ServerHello` in this case.
+//!     //
+//!     // Returning `Ok(None)` requests the key over the link, which is slow.
+//!     move |_serverhello| Ok(Some(expected)),
+//!     // Verify further things about the key, or write to `known_hosts`.
+//!     //
+//!     // The handshake must already prove possession of that key, and that
+//!     // it's the key from the line above, so nothing more needs to be done
+//!     // in this example.
+//!     |_serverhello, _server_pubkey| Ok(()),
 //! ).await?;
 //! stream.write_all(b"hello world\n").await?;
 //! stream.shutdown().await?;
@@ -46,7 +70,7 @@
 //! ## Example server
 //!
 //! This server accepts one connection from the client whose public key is
-//! stored in `client.pub` in the format printed by `axsh-pubkey`.
+//! stored in `authorized_keys` in the format printed by `axsh-pubkey`.
 //!
 //! ```no_run
 //! # #[tokio::main]
@@ -55,7 +79,7 @@
 //! use tokio::io::{AsyncReadExt, AsyncWriteExt};
 //!
 //! let conn_sign = axsh::ConnSign::from_file("server.key")?;
-//! let client_key = std::fs::read_to_string("client.pub")?;
+//! let client_key = std::fs::read_to_string("authorized_keys")?;
 //! let client_key = axsh::parse_authorized_conn_key(client_key.trim())?;
 //! let authorized_keys = HashMap::from([(axsh::sha256_bytes(&client_key), client_key)]);
 //!
