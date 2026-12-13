@@ -130,6 +130,7 @@ dependencies = [
  "aws-lc-sys",
  "clap",
  "futures-util",
+ "libc",
  "log",
  "stderrlog",
  "tempfile",

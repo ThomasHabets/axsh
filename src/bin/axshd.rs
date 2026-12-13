@@ -98,11 +98,15 @@ struct CommandGroup(Option<u32>);
 impl Drop for CommandGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
-            let result = std::process::Command::new("/bin/kill")
-                .args(["-KILL", "--", &format!("-{pid}")])
-                .status();
-            if !matches!(result, Ok(status) if status.success()) {
-                log::warn!("could not stop command group {pid}: {result:?}");
+            let Ok(pgid) = libc::pid_t::try_from(pid) else {
+                log::warn!("invalid command group ID {pid}");
+                return;
+            };
+            // SAFETY: process_group(0) made the child its own group leader.
+            // Never pass zero, which would signal the daemon's own group.
+            if pgid > 0 && unsafe { libc::killpg(pgid, libc::SIGKILL) } == -1 {
+                let err = std::io::Error::last_os_error();
+                log::warn!("could not stop command group {pid}: {err}");
             }
         }
     }
