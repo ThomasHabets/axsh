@@ -33,18 +33,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           run_id="$(gh run list --repo "$GITHUB_REPOSITORY" \
-            --workflow rust.yml --branch main --event push \
+            --workflow tests.yml --branch main --event push \
             --commit "$GITHUB_SHA" --limit 1 \
             --json databaseId --jq '.[0].databaseId // empty')"
           if [ -z "$run_id" ]; then
-            echo "::error::No Rust workflow found for commit $GITHUB_SHA"
+            echo "::error::No Tests workflow found for commit $GITHUB_SHA"
             exit 1
           fi
           gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status --interval 30
           conclusion="$(gh run view "$run_id" --repo "$GITHUB_REPOSITORY" \
             --json conclusion --jq '.conclusion')"
           if [ "$conclusion" != success ]; then
-            echo "::error::Rust workflow for commit $GITHUB_SHA concluded: $conclusion"
+            echo "::error::Tests workflow for commit $GITHUB_SHA concluded: $conclusion"
             exit 1
           fi
 
