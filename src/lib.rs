@@ -142,13 +142,16 @@ pub fn conn_key_kind(public_key: &[u8]) -> &'static str {
 const MAX_CONNECTION_IDLE: std::time::Duration = std::time::Duration::from_hours(1);
 
 /// Default maximum time allowed for a client/server handshake to complete.
-// This must be kept in sync with the `_STR` version, and a test verifies it.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_mins(5);
+pub const DEFAULT_HANDSHAKE_TIMEOUT: std::time::Duration =
+    match parse_duration_const(DEFAULT_HANDSHAKE_TIMEOUT_STR) {
+        Ok(duration) => duration,
+        Err(_) => panic!("invalid default handshake timeout"),
+    };
+
 /// Default maximum time allowed for a client/server handshake to complete.
 ///
 /// This is useful as a visible `default_value` in command line parsing, instead
 /// of just referring to an unspecified "default timeout".
-// This must be kept in sync with the `_STR` version, and a test verifies it.
 pub const DEFAULT_HANDSHAKE_TIMEOUT_STR: &str = "5m";
 
 /// Helper function for use with clap to parse command line durations.
@@ -156,21 +159,37 @@ pub const DEFAULT_HANDSHAKE_TIMEOUT_STR: &str = "5m";
 /// Bare numbers are seconds. The suffixes `ms`, `s`, `m`, and `h` are also
 /// accepted.
 pub fn parse_duration(arg: &str) -> anyhow::Result<std::time::Duration> {
-    if let Some(ms) = arg.strip_suffix("ms") {
-        return Ok(std::time::Duration::from_millis(ms.parse()?));
-    }
-    let (value, scale) = if let Some(minutes) = arg.strip_suffix('m') {
-        (minutes, 60)
-    } else if let Some(hours) = arg.strip_suffix('h') {
-        (hours, 3600)
-    } else {
-        (arg.strip_suffix('s').unwrap_or(arg), 1)
+    parse_duration_const(arg).map_err(anyhow::Error::msg)
+}
+
+/// Parse a duration at compile time using the same syntax as [`parse_duration`].
+const fn parse_duration_const(arg: &str) -> Result<std::time::Duration, &'static str> {
+    let (digits, seconds_per_unit) = match arg.as_bytes() {
+        [digits @ .., b'm', b's'] => (digits, 0),
+        [digits @ .., b'm'] => (digits, 60),
+        [digits @ .., b'h'] => (digits, 3600),
+        bytes => {
+            let digits = if let [digits @ .., b's'] = bytes {
+                digits
+            } else {
+                bytes
+            };
+            (digits, 1)
+        }
     };
-    let seconds = value
-        .parse::<u64>()?
-        .checked_mul(scale)
-        .ok_or_else(|| anyhow::anyhow!("duration exceeds maximum seconds"))?;
-    Ok(std::time::Duration::from_secs(seconds))
+    let Ok(digits) = std::str::from_utf8(digits) else {
+        return Err("invalid duration");
+    };
+    let Ok(value) = u64::from_str_radix(digits, 10) else {
+        return Err("invalid or overflowing duration number");
+    };
+    if seconds_per_unit == 0 {
+        return Ok(std::time::Duration::from_millis(value));
+    }
+    match value.checked_mul(seconds_per_unit) {
+        Some(seconds) => Ok(std::time::Duration::from_secs(seconds)),
+        None => Err("duration exceeds maximum seconds"),
+    }
 }
 
 pub(crate) fn handshake_timeout_error(timeout: std::time::Duration) -> std::io::Error {
@@ -379,6 +398,15 @@ impl PacketVerify {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_handshake_timeout_arg_round_trips() {
+        let arg = super::DEFAULT_HANDSHAKE_TIMEOUT_STR;
+        assert_eq!(
+            super::parse_duration(arg).unwrap(),
+            super::DEFAULT_HANDSHAKE_TIMEOUT
+        );
+    }
+
     #[test]
     fn duration_overflow() {
         for suffix in ["m", "h"] {
