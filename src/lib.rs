@@ -350,7 +350,7 @@ pub(crate) struct PacketSign {
 
 impl PacketSign {
     /// Generate a fresh Ed25519 keypair for payload packet signing.
-    pub fn new() -> Result<Self> {
+    pub(crate) fn new() -> Result<Self> {
         let key_pair = Ed25519KeyPair::generate()?;
         Ok(Self {
             key_pair,
@@ -360,7 +360,7 @@ impl PacketSign {
 
     /// Return the Ed25519 public key bytes for this signer.
     #[must_use]
-    pub fn public_key_bytes(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
+    pub(crate) fn public_key_bytes(&self) -> [u8; ED25519_PUBLIC_KEY_LEN] {
         self.key_pair
             .public_key()
             .as_ref()
@@ -369,7 +369,8 @@ impl PacketSign {
     }
 
     /// Sign bytes with the next implicit payload counter and prepend the Ed25519 signature.
-    pub fn sign(&self, packet_type: u8, data: &[u8]) -> Vec<u8> {
+    #[must_use]
+    pub(crate) fn sign(&self, packet_type: u8, data: &[u8]) -> Vec<u8> {
         let counter = self.sign_counter.get();
         let input = packet_signature_input(counter, packet_type, data);
         let mut sig = self.key_pair.sign(&input).as_ref().to_vec();
@@ -382,7 +383,7 @@ impl PacketSign {
     /// Create a public-only verifier from this signer's public key.
     #[must_use]
     #[cfg(test)]
-    pub fn verifier(&self) -> PacketVerify {
+    pub(crate) fn verifier(&self) -> PacketVerify {
         PacketVerify::new(self.public_key_bytes())
     }
 }
@@ -396,7 +397,7 @@ pub(crate) struct PacketVerify {
 impl PacketVerify {
     /// Create an Ed25519 verifier from a public key.
     #[must_use]
-    pub fn new(public_key: [u8; ED25519_PUBLIC_KEY_LEN]) -> Self {
+    pub(crate) fn new(public_key: [u8; ED25519_PUBLIC_KEY_LEN]) -> Self {
         Self {
             public_key,
             last_success: std::time::Instant::now(),
@@ -405,7 +406,8 @@ impl PacketVerify {
     }
 
     /// Verify signed bytes with the stored Ed25519 public key and the next implicit counter.
-    pub fn verify<'a>(
+    #[must_use]
+    pub(crate) fn verify<'a>(
         &mut self,
         packet_type: u8,
         data: &'a [u8],
