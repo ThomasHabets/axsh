@@ -154,6 +154,9 @@ client                                                  server
 
 ### Unknown-server-key path
 
+The client may send `RequestServerPubkey` at most once per handshake.
+The server closes the connection on a second request.
+
 ```text
 client                                                  server
   |                                                       |

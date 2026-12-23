@@ -123,7 +123,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
         stream.write_all(&hdlc::encode(&server_hello_wire)).await?;
         stream.flush().await?;
 
-        // Read either RequestServerPubkey or ClientHello.
+        // Allow at most one public key request before ClientHello.
+        let mut pending_key = Some(conn_sign_public_key);
         let (client_hello_wire, client_hello) = loop {
             let frame = hdlc::read_frame_async(&mut stream).await?;
             let wire = hdlc::decode(&frame).map_err(std::io::Error::other)?;
@@ -135,7 +136,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin> ServerStream<T> {
                         unreachable!("packet type and parsed packet disagreed")
                     };
                     debug!("axsh: Received RequestServerPubkey ({} bytes)", wire.len());
-                    let packet = Packet::ServerPubkey(ServerPubkey(conn_sign_public_key.clone()));
+                    let Some(key) = pending_key.take() else {
+                        log::warn!("axshd: duplicate RequestServerPubkey; closing connection");
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "duplicate RequestServerPubkey",
+                        ));
+                    };
+                    let packet = Packet::ServerPubkey(ServerPubkey(key));
                     let wire = packet.serialize_unsigned().map_err(std::io::Error::other)?;
                     debug!("axsh: Sending ServerPubkey ({} bytes)", wire.len());
                     stream.write_all(&hdlc::encode(&wire)).await?;
@@ -247,4 +255,25 @@ impl<T: AsyncRead + AsyncWrite + Unpin> AsyncWrite for ServerStream<T> {
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.get_mut().transport.poll_shutdown_payload(cx)
     }
+}
+
+#[tokio::test]
+async fn duplicate_public_key_request_closes_connection() {
+    use tokio::io::AsyncReadExt;
+
+    let (mut client, server) = tokio::io::duplex(8192);
+    let key = ConnSign::new().unwrap();
+    let request = hdlc::encode(&Packet::RequestServerPubkey.serialize_unsigned().unwrap());
+    client.write_all(&request).await.unwrap();
+    client.write_all(&request).await.unwrap();
+    client.shutdown().await.unwrap();
+
+    let result = ServerStreamBuilder::new()
+        .build(server, &key, &HashMap::new())
+        .await;
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidData));
+    // Only ServerHello and the first ServerPubkey precede EOF.
+    hdlc::read_frame_async(&mut client).await.unwrap();
+    hdlc::read_frame_async(&mut client).await.unwrap();
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
 }
