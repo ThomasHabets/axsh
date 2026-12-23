@@ -1,8 +1,8 @@
 use std::{
     fs::{File, OpenOptions, TryLockError},
     io::{Read, Write},
+    os::fd::AsRawFd,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -481,13 +481,47 @@ fn append_auth(
 
 struct TerminalMode<'a> {
     tty: &'a File,
-    saved: String,
+    saved: libc::termios,
+}
+
+impl<'a> TerminalMode<'a> {
+    fn current(tty: &File) -> std::io::Result<libc::termios> {
+        let mut settings = std::mem::MaybeUninit::uninit();
+        // SAFETY: tty stays open and tcgetattr initializes settings on success.
+        unsafe {
+            if libc::tcgetattr(tty.as_raw_fd(), settings.as_mut_ptr()) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(settings.assume_init())
+        }
+    }
+
+    fn for_pin(tty: &'a File) -> Result<Self> {
+        let saved = Self::current(tty).context("could not read terminal settings")?;
+        let mut settings = saved;
+        settings.c_lflag &= !(libc::ECHO | libc::ICANON | libc::ISIG);
+        settings.c_cc[libc::VMIN] = 0;
+        settings.c_cc[libc::VTIME] = 1; // Poll cancellation every 100 ms.
+        let guard = Self { tty, saved };
+        guard
+            .apply(&settings)
+            .context("could not disable PIN echo")?;
+        Ok(guard)
+    }
+
+    fn apply(&self, settings: &libc::termios) -> std::io::Result<()> {
+        // SAFETY: the borrowed file and settings remain valid throughout the call.
+        if unsafe { libc::tcsetattr(self.tty.as_raw_fd(), libc::TCSADRAIN, settings) } == -1 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 impl Drop for TerminalMode<'_> {
     fn drop(&mut self) {
-        if let Ok(input) = self.tty.try_clone() {
-            let _ = Command::new("stty").arg(&self.saved).stdin(input).status();
+        if let Err(err) = self.apply(&self.saved) {
+            log::warn!("could not restore terminal settings: {err}");
         }
         let _ = writeln!(self.tty);
     }
@@ -499,21 +533,7 @@ fn read_pin(prompt: &str, cancel: &AtomicBool) -> Result<String> {
         .write(true)
         .open("/dev/tty")
         .context("FIDO2 PIN entry requires a controlling terminal")?;
-    let saved = Command::new("stty")
-        .arg("-g")
-        .stdin(tty.try_clone()?)
-        .output()?;
-    ensure!(saved.status.success(), "could not read terminal settings");
-    let _restore = TerminalMode {
-        tty: &tty,
-        saved: String::from_utf8(saved.stdout)?.trim().to_owned(),
-    };
-    let status = Command::new("stty")
-        .args(["-echo", "-icanon", "-isig", "min", "0", "time", "1"])
-        .stdin(tty.try_clone()?)
-        .stdout(Stdio::null())
-        .status()?;
-    ensure!(status.success(), "could not disable PIN echo");
+    let _restore = TerminalMode::for_pin(&tty)?;
     write!(&tty, "{prompt}")?;
     let mut pin = Vec::new();
     loop {
@@ -539,6 +559,40 @@ mod tests {
         hid::CTAPHID_CBOR,
     };
     use super::*;
+
+    #[test]
+    fn pin_mode_restores_terminal() -> Result<()> {
+        use std::os::fd::FromRawFd;
+
+        let (mut master, mut slave) = (-1, -1);
+        // SAFETY: both outputs are writable and all optional arguments are null.
+        let status = unsafe {
+            libc::openpty(
+                &raw mut master,
+                &raw mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if status == -1 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // SAFETY: openpty returned two new, independently owned descriptors.
+        let (_master, tty) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        let original = TerminalMode::current(&tty)?;
+        {
+            let _guard = TerminalMode::for_pin(&tty)?;
+            let mode = TerminalMode::current(&tty)?;
+            assert_eq!(mode.c_lflag & (libc::ECHO | libc::ICANON | libc::ISIG), 0);
+            assert_eq!(mode.c_cc[libc::VMIN], 0);
+            assert_eq!(mode.c_cc[libc::VTIME], 1);
+        }
+        let restored = TerminalMode::current(&tty)?;
+        assert_eq!(restored.c_lflag, original.c_lflag);
+        assert_eq!(restored.c_cc, original.c_cc);
+        Ok(())
+    }
 
     struct MockDevice {
         algorithm: Algorithm,
