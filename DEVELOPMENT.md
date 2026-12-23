@@ -16,3 +16,4 @@ AXSH_TEST_CLIENT_IDENTITY=client.key AXSH_TEST_SERVER_IDENTITY=server.key \
 * Switch from anyhow to thiserror, at least for the library parts
 * Newtype pub and priv keys
 * Add `#[must_use]` to `PacketSign::sign`
+* Change `known_hosts` and maybe other stuff to default to `~/.axsh/`
