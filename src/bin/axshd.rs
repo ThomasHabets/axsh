@@ -220,6 +220,8 @@ trait AsyncReadWrite: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpi
 
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> AsyncReadWrite for T {}
 
+const ACCEPT_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -236,29 +238,54 @@ async fn main() -> anyhow::Result<()> {
         let Some(my_addr) = args.listen else {
             return Err(anyhow!("Must provide a -l listen address"));
         };
-        let agw = AGW::new(&agw_addr).await.map_err(std::io::Error::other)?;
         let my_addr = &agw::Call::from_str(&my_addr).map_err(std::io::Error::other)?;
-        let mut listener = agw
-            .listen(agw::Port(args.agw_port), my_addr)
-            .await
-            .map_err(std::io::Error::other)?;
-        info!("Listening on AGW port {} as {my_addr}", args.agw_port);
-        let mut sessions = FuturesUnordered::new();
+        let mut restarting = false;
         loop {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let stream = accepted.map_err(std::io::Error::other)?;
-                    let addr = stream.dst().clone();
-                    info!("Got connection from {addr}");
-                    let conn_sign = Arc::clone(&conn_sign);
-                    let authorized_keys_path = args.authorized_keys_path.clone();
-                    sessions.push(async move {
-                        if let Err(e) = handle_connection(stream, conn_sign, &authorized_keys_path, handshake_timeout).await {
-                            log::error!("connection {addr} error: {e}");
-                        }
-                    });
+            if restarting {
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+            }
+            let agw = match AGW::new(&agw_addr).await {
+                Ok(agw) => agw,
+                Err(e) if restarting => {
+                    log::warn!("AGW reconnect failed: {e}");
+                    continue;
                 }
-                _ = sessions.next(), if !sessions.is_empty() => {}
+                Err(e) => return Err(std::io::Error::other(e).into()),
+            };
+            let mut listener = match agw.listen(agw::Port(args.agw_port), my_addr).await {
+                Ok(listener) => listener,
+                Err(e) if restarting => {
+                    log::warn!("AGW re-registration failed: {e}");
+                    continue;
+                }
+                Err(e) => return Err(std::io::Error::other(e).into()),
+            };
+            info!("Listening on AGW port {} as {my_addr}", args.agw_port);
+            let mut sessions = FuturesUnordered::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let stream = match accepted {
+                            Ok(stream) => stream,
+                            Err(e) => {
+                                // A closed AGW accept channel cannot be reused.
+                                log::warn!("AGW accept failed: {e}; reconnecting");
+                                restarting = true;
+                                break;
+                            }
+                        };
+                        let addr = stream.dst().clone();
+                        info!("Got connection from {addr}");
+                        let conn_sign = Arc::clone(&conn_sign);
+                        let authorized_keys_path = args.authorized_keys_path.clone();
+                        sessions.push(async move {
+                            if let Err(e) = handle_connection(stream, conn_sign, &authorized_keys_path, handshake_timeout).await {
+                                log::error!("connection {addr} error: {e}");
+                            }
+                        });
+                    }
+                    _ = sessions.next(), if !sessions.is_empty() => {}
+                }
             }
         }
     }
@@ -268,7 +295,15 @@ async fn main() -> anyhow::Result<()> {
     };
     let listener = TcpListener::bind(my_addr).await?;
     loop {
-        let (stream, addr) = listener.accept().await?;
+        let (stream, addr) = match listener.accept().await {
+            Ok(connection) => connection,
+            Err(e) => {
+                log::warn!("TCP accept failed: {e}; retrying");
+                // Avoid spinning while file descriptors are exhausted.
+                tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                continue;
+            }
+        };
         let conn_sign = Arc::clone(&conn_sign);
 
         let authorized_keys_path = args.authorized_keys_path.clone();
