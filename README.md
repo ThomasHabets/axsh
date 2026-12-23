@@ -54,7 +54,7 @@ $ axsh-keygen server.key
 $ axsh-keygen client.key
 […]
 $ axsh-pubkey client.key > authorized_keys
-$ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
+$ axsh-pubkey server.key | axsh-fingerprint -
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
 
@@ -69,7 +69,7 @@ $ axsh-keygen --fido2 --role server server.key
 $ axsh-keygen --fido2 --role client client.key
 […]
 $ axsh-pubkey client.key > authorized_keys
-$ axsh-pubkey server.key | axsh-fingerprint /dev/stdin
+$ axsh-pubkey server.key | axsh-fingerprint -
 SHA256:LbGyurDlBczDLyrl23l20yiuEhpuUm1sjyC42y9FgyM
 ```
 

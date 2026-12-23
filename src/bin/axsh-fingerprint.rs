@@ -8,17 +8,22 @@ use clap::Parser;
 #[derive(Parser)]
 #[command(version)]
 struct Args {
+    /// Public key file, or - to read from standard input.
     input: std::path::PathBuf,
 }
 
 /// Load one public key from an authorized-key or known-hosts line.
 fn load_public_key(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    let contents = std::fs::read_to_string(path).map_err(|err| {
-        std::io::Error::new(
-            err.kind(),
-            format!("failed to read public key file {path:?}: {err}"),
-        )
-    })?;
+    let contents = if path.as_os_str() == "-" {
+        std::io::read_to_string(std::io::stdin())?
+    } else {
+        std::fs::read_to_string(path).map_err(|err| {
+            std::io::Error::new(
+                err.kind(),
+                format!("failed to read public key file {path:?}: {err}"),
+            )
+        })?
+    };
     let mut public_key = None;
 
     for (lineno, line) in contents.lines().enumerate() {
